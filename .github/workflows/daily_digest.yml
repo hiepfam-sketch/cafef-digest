@@ -1,0 +1,34 @@
+name: CafeF Daily News Digest
+
+on:
+  schedule:
+    # 00:00 UTC = 07:00 sáng giờ Việt Nam (UTC+7) mỗi ngày
+    - cron: '0 0 * * *'
+  workflow_dispatch: # Nút bấm chạy thử thủ công bất cứ lúc nào
+
+jobs:
+  digest:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout mã nguồn
+        uses: actions/checkout@v4
+
+      - name: Cài đặt Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Cài đặt thư viện
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Cào tin CafeF 24h & Gửi Email
+        env:
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          RECIPIENT_EMAIL: ${{ secrets.RECIPIENT_EMAIL }}
+        run: |
+          python cafef_crawler.py --hours 24 --output-dir ./reports --send-email
