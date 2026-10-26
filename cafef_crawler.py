@@ -3,6 +3,7 @@
 """
 CafeF 24h News Digest Crawler & Word Document Exporter
 Tự động thu thập, phân loại, tổng hợp tin tiêu biểu và xuất báo cáo Markdown / JSON / Word (.docx).
+Thiết lập chuẩn: Font Times New Roman, cỡ chữ tối thiểu 12, lọc bỏ Sống & Lifestyle, chọn 10 - 15 tin nổi bật mỗi mục.
 """
 
 import os
@@ -45,6 +46,20 @@ if sys.stdout.encoding != 'utf-8':
 
 VN_TZ = timezone(timedelta(hours=7))
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+
+# Danh sách các chuyên mục loại bỏ hoàn toàn
+EXCLUDED_CATEGORIES = {'sống', 'lifestyle', 'song'}
+
+def is_excluded_article(article):
+    """Kiểm tra bài viết có thuộc chuyên mục bị loại bỏ (Sống, Lifestyle) hay không"""
+    cat = (article.get('category') or '').strip().lower()
+    if cat in EXCLUDED_CATEGORIES:
+        return True
+    url = (article.get('url') or '').lower()
+    for exc in EXCLUDED_CATEGORIES:
+        if f"/{exc}/" in url:
+            return True
+    return False
 
 def get_recent_sitemap_urls():
     """Lấy danh sách các sitemap mới nhất từ sitemap.xml của CafeF"""
@@ -114,79 +129,98 @@ def parse_sitemap(sitemap_url, cutoff_time):
                 except Exception:
                     pass
 
-            if pub_date and pub_date >= cutoff_time:
-                articles[loc] = {
-                    'url': loc,
-                    'title': title,
-                    'pub_date': pub_date
-                }
+            if pub_date is not None:
+                if pub_date.tzinfo is None:
+                    pub_date = pub_date.replace(tzinfo=VN_TZ)
+                else:
+                    pub_date = pub_date.astimezone(VN_TZ)
+
+                if pub_date >= cutoff_time:
+                    articles[loc] = {
+                        'url': loc,
+                        'title': title,
+                        'pub_date': pub_date,
+                        'summary': '',
+                        'category': '',
+                        'keywords': ''
+                    }
     except Exception as e:
-        print(f"[!] Lỗi khi phân tích sitemap {sitemap_url}: {e}")
+        print(f"[!] Lỗi khi quét sitemap {sitemap_url}: {e}")
     return articles
 
 def fetch_article_detail(article):
-    """Cào chi tiết từ trang bài báo: tiêu đề chuẩn, tóm tắt (sapo), chuyên mục"""
+    """Tải và bóc tách chuyên mục, tiêu đề chuẩn và sapo (tóm tắt) của bài viết"""
     url = article['url']
     req = urllib.request.Request(url, headers={'User-Agent': USER_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=8) as resp:
-            content = resp.read().decode('utf-8', errors='ignore')
+            content = resp.read().decode('utf-8', errors='replace')
 
+        # 1. Trích xuất Chuyên mục (Category) từ BreadcrumbList JSON-LD hoặc thẻ HTML
+        scripts = re.findall(r'<script[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', content, re.DOTALL)
+        for s in scripts:
+            if 'BreadcrumbList' in s:
+                try:
+                    data = json.loads(s.strip())
+                    items = data.get('itemListElement', [])
+                    if len(items) >= 2:
+                        name = items[1].get('item', {}).get('name', '').strip()
+                        if name and name.lower() != 'trang chủ':
+                            article['category'] = name
+                            break
+                except Exception:
+                    pass
+
+        if not article.get('category'):
+            cat_match = re.search(r'class=["\']header-cate-item["\'][^>]*title=["\']([^"\']+)["\']', content)
+            if not cat_match:
+                cat_match = re.search(r'class=["\']header-cate-item[^"\']*active[^"\']*["\'][^>]*>([^<]+)</a>', content)
+            if not cat_match:
+                cat_match = re.search(r'data-category=["\']([^"\']+)["\']', content)
+            if not cat_match:
+                cat_match = re.search(r'itemprop=["\']articleSection["\']\s+content=["\']([^"\']+)["\']', content)
+            if cat_match:
+                article['category'] = html.unescape(cat_match.group(1)).strip()
+
+        # 2. Tiêu đề bài viết
         if not article.get('title'):
-            title_m = re.search(r'<meta\s+property=["\']og:title["\']\s+content=["\'](.*?)["\']', content, re.I)
-            if not title_m:
-                title_m = re.search(r'<title>(.*?)</title>', content, re.I)
-            if title_m:
-                raw_title = title_m.group(1).split('|')[0].strip()
-                article['title'] = html.unescape(raw_title)
+            title_match = re.search(r'<h1[^>]*class=["\'][^"\']*title[^"\']*["\'][^>]*>([^<]+)</h1>', content)
+            if not title_match:
+                title_match = re.search(r'<title>([^<]+)</title>', content)
+            if title_match:
+                raw_title = title_match.group(1).strip()
+                article['title'] = html.unescape(re.sub(r'\s*-\s*CafeF\.vn.*$', '', raw_title)).strip()
 
-        desc_m = re.search(r'<meta\s+property=["\']og:description["\']\s+content=["\'](.*?)["\']', content, re.I)
-        if not desc_m:
-            desc_m = re.search(r'<meta\s+name=["\']description["\']\s+content=["\'](.*?)["\']', content, re.I)
-        if desc_m:
-            article['summary'] = html.unescape(desc_m.group(1).strip())
-        else:
-            article['summary'] = ""
+        # 3. Trích xuất Tóm tắt (Sapo)
+        sapo_match = re.search(r'<h2[^>]*class=["\'][^"\']*sapo[^"\']*["\'][^>]*>(.*?)</h2>', content, re.DOTALL)
+        if not sapo_match:
+            sapo_match = re.search(r'class=["\']knc-sapo["\'][^>]*>(.*?)</div>', content, re.DOTALL)
+        if not sapo_match:
+            sapo_match = re.search(r'name=["\']description["\']\s+content=["\']([^"\']+)["\']', content)
 
-        cat_m = re.search(r'<a[^>]*data-role=["\']cate-name["\'][^>]*>(.*?)</a>', content, re.I)
-        if cat_m:
-            article['category'] = html.unescape(cat_m.group(1).strip())
-        else:
-            sec_m = re.search(r'<meta\s+property=["\']article:section["\']\s+content=["\'](.*?)["\']', content, re.I)
-            if sec_m:
-                article['category'] = html.unescape(sec_m.group(1).strip())
-            else:
-                article['category'] = "Tin tổng hợp"
-
-        kw_m = re.search(r'<meta\s+name=["\']keywords["\']\s+content=["\'](.*?)["\']', content, re.I)
-        if kw_m:
-            article['keywords'] = html.unescape(kw_m.group(1).strip())
-        else:
-            article['keywords'] = ""
+        if sapo_match:
+            sapo_text = re.sub(r'<[^>]+>', ' ', sapo_match.group(1))
+            article['summary'] = html.unescape(re.sub(r'\s+', ' ', sapo_text)).strip()
 
     except Exception:
-        if 'summary' not in article:
-            article['summary'] = ""
-        if 'category' not in article:
-            article['category'] = "Tin tổng hợp"
-
+        pass
     return article
 
 def crawl_cafef_news(hours=24, max_workers=25):
-    """Thu thập toàn bộ bài viết CafeF trong số giờ quy định"""
+    """Hàm chính điều phối việc cào toàn bộ tin tức CafeF trong N giờ gần nhất"""
     now = datetime.now(VN_TZ)
     cutoff_time = now - timedelta(hours=hours)
+
     print(f"[*] Thu thập tin tức CafeF từ: {cutoff_time.strftime('%Y-%m-%d %H:%M:%S %Z')} đến {now.strftime('%Y-%m-%d %H:%M:%S %Z')}")
 
     sitemaps = get_recent_sitemap_urls()
     print(f"[*] Quét {len(sitemaps)} sitemaps để lọc bài viết...")
 
     all_articles = {}
-    for sm in sitemaps:
-        found = parse_sitemap(sm, cutoff_time)
-        for url, data in found.items():
-            if url not in all_articles or all_articles[url]['pub_date'] < data['pub_date']:
-                all_articles[url] = data
+    with ThreadPoolExecutor(max_workers=min(len(sitemaps), 10)) as executor:
+        futures = [executor.submit(parse_sitemap, s, cutoff_time) for s in sitemaps]
+        for f in as_completed(futures):
+            all_articles.update(f.result())
 
     article_list = list(all_articles.values())
     print(f"[*] Tìm thấy {len(article_list)} bài viết đăng trong {hours} giờ qua.")
@@ -205,8 +239,14 @@ def crawl_cafef_news(hours=24, max_workers=25):
             except Exception:
                 pass
 
-    enriched_articles.sort(key=lambda x: x['pub_date'], reverse=True)
-    return enriched_articles
+    # Lọc bỏ hoàn toàn các chuyên mục không mong muốn (Sống, Lifestyle)
+    filtered_articles = [a for a in enriched_articles if not is_excluded_article(a)]
+    filtered_articles.sort(key=lambda x: x['pub_date'], reverse=True)
+    
+    excluded_count = len(enriched_articles) - len(filtered_articles)
+    print(f"[*] Đã lọc bỏ chuyên mục Sống & Lifestyle ({excluded_count} bài).")
+    print(f"[✓] Còn lại {len(filtered_articles)} bài viết chuyên sâu về Tài chính - Kinh tế - Doanh nghiệp.")
+    return filtered_articles
 
 def group_by_category(articles):
     """Gom nhóm bài viết theo chuyên mục"""
@@ -217,14 +257,14 @@ def group_by_category(articles):
     return groups
 
 def get_category_synthesis(cat_name, items):
-    """Tổng hợp tóm lược nội dung cốt lõi và chọn lọc các tin tiêu biểu của từng chuyên mục"""
-    # Chọn ra các bài viết có tóm tắt đầy đủ nhất và mới nhất
+    """Tổng hợp tóm lược nội dung cốt lõi và tuyển chọn 10 - 15 tin nổi bật của từng chuyên mục"""
     valid_items = [i for i in items if i.get('summary') and len(i.get('summary', '')) > 20]
     if not valid_items:
         valid_items = items
     
-    # Top 3-5 bài tiêu biểu
-    featured = valid_items[:min(5, len(valid_items))]
+    # Tuyển chọn 10 - 15 bài tiêu biểu nhất
+    limit = min(15, len(valid_items))
+    featured = valid_items[:limit]
     
     # Tạo nhận định tổng quan ngắn gọn theo chủ đề chuyên mục
     overview = ""
@@ -244,15 +284,15 @@ def get_category_synthesis(cat_name, items):
     elif "kinh tế số" in lower_cat or "công nghệ" in lower_cat:
         overview = f"Chuyên mục ghi nhận {len(items)} bài viết. Tập trung vào cuộc đua chip bán dẫn và AI toàn cầu, ứng dụng trí tuệ nhân tạo vào sản xuất kinh doanh và các biện pháp bảo đảm an ninh mạng."
     else:
-        overview = f"Chuyên mục ghi nhận {len(items)} bài viết. Cập nhật các thông tin đa dạng về đời sống, chính sách công dân, xu hướng tiêu dùng, bảo vệ sức khỏe và cảnh báo an toàn."
+        overview = f"Chuyên mục ghi nhận {len(items)} bài viết. Cập nhật các thông tin kinh tế thị trường, chính sách đầu tư và diễn biến kinh doanh đáng chú ý trong ngày."
 
     return {
         'overview': overview,
         'featured': featured
     }
 
-def add_docx_hyperlink(paragraph, url, text, color="0A58CA", underline=True):
-    """Thêm liên kết có thể nhấp chuột vào file Word"""
+def add_docx_hyperlink(paragraph, url, text, color="0B5ED7", underline=True):
+    """Thêm liên kết có thể nhấp chuột vào file Word (Font Times New Roman, cỡ chữ tối thiểu 12)"""
     if not DOCX_AVAILABLE:
         return
     try:
@@ -260,7 +300,8 @@ def add_docx_hyperlink(paragraph, url, text, color="0A58CA", underline=True):
         r_id = part.relate_to(url, RELATIONSHIP_TYPE.HYPERLINK, is_external=True)
         hyperlink = parse_xml(f'<w:hyperlink xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="{r_id}" w:history="1"/>')
         new_run = parse_xml(f'<w:r xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>')
-        rPr = parse_xml(f'<w:rPr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:color w:val="{color}"/><w:u w:val="{"single" if underline else "none"}"/></w:rPr>')
+        # w:sz val="24" = 12pt
+        rPr = parse_xml(f'<w:rPr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/><w:sz w:val="24"/><w:szCs w:val="24"/><w:b/><w:color w:val="{color}"/><w:u w:val="{"single" if underline else "none"}"/></w:rPr>')
         new_run.append(rPr)
         t = parse_xml(f'<w:t xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xml:space="preserve">{html.escape(text)}</w:t>')
         new_run.append(t)
@@ -268,11 +309,14 @@ def add_docx_hyperlink(paragraph, url, text, color="0A58CA", underline=True):
         paragraph._p.append(hyperlink)
     except Exception:
         run = paragraph.add_run(text)
-        run.font.color.rgb = RGBColor(10, 88, 202)
+        run.font.name = "Times New Roman"
+        run.font.size = Pt(12)
+        run.font.bold = True
+        run.font.color.rgb = RGBColor(11, 94, 215)
         run.font.underline = underline
 
 def export_docx_report(articles, output_dir):
-    """Tạo file Word (.docx) chuyên nghiệp bao gồm tổng hợp tiêu biểu và danh mục chi tiết"""
+    """Tạo file Word (.docx) chuyên nghiệp: Font Times New Roman, Cỡ chữ tối thiểu 12, 10 - 15 tin nổi bật mỗi mục"""
     if not DOCX_AVAILABLE:
         print("[!] Không tìm thấy thư viện python-docx. Bỏ qua xuất file Word.")
         return None
@@ -291,13 +335,20 @@ def export_docx_report(articles, output_dir):
         section.left_margin = Inches(0.9)
         section.right_margin = Inches(0.9)
 
+    # Đặt chuẩn mặc định toàn bài: Font Times New Roman, cỡ chữ tối thiểu 12
+    style_normal = doc.styles['Normal']
+    font_normal = style_normal.font
+    font_normal.name = 'Times New Roman'
+    font_normal.size = Pt(12)
+    font_normal.color.rgb = RGBColor(33, 37, 41)
+
     # 1. TIÊU ĐỀ BÁO CÁO
     title_p = doc.add_paragraph()
     title_p.paragraph_format.space_before = Pt(0)
     title_p.paragraph_format.space_after = Pt(4)
     title_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     run_t = title_p.add_run("BÁO CÁO TỔNG HỢP TIN TỨC CAFEF (24 GIỜ QUA)")
-    run_t.font.name = "Arial"
+    run_t.font.name = "Times New Roman"
     run_t.font.size = Pt(18)
     run_t.font.bold = True
     run_t.font.color.rgb = RGBColor(15, 76, 129) # Deep Navy
@@ -307,8 +358,8 @@ def export_docx_report(articles, output_dir):
     sub_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     sub_p.paragraph_format.space_after = Pt(16)
     run_sub = sub_p.add_run(f"Thời gian quét: {now.strftime('%d/%m/%Y %H:%M:%S')}  |  Nguồn: CafeF.vn  |  Tổng số bài viết: {len(articles)} bài")
-    run_sub.font.name = "Arial"
-    run_sub.font.size = Pt(10)
+    run_sub.font.name = "Times New Roman"
+    run_sub.font.size = Pt(12)
     run_sub.font.italic = True
     run_sub.font.color.rgb = RGBColor(108, 117, 125)
 
@@ -317,10 +368,12 @@ def export_docx_report(articles, output_dir):
 
     # 2. PHẦN I: BẢNG THỐNG KÊ SỐ LƯỢNG THEO CHUYÊN MỤC
     h1 = doc.add_heading(level=1)
-    h1.paragraph_format.space_before = Pt(12)
+    h1.paragraph_format.space_before = Pt(14)
     h1.paragraph_format.space_after = Pt(6)
     r1 = h1.add_run("I. BẢNG THỐNG KÊ SỐ LƯỢNG TIN THEO CHUYÊN MỤC")
-    r1.font.name = "Arial"
+    r1.font.name = "Times New Roman"
+    r1.font.size = Pt(15)
+    r1.font.bold = True
     r1.font.color.rgb = RGBColor(15, 76, 129)
 
     table = doc.add_table(rows=1, cols=3)
@@ -341,11 +394,10 @@ def export_docx_report(articles, output_dir):
         cell_p = cell.paragraphs[0]
         cell_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
         for r in cell_p.runs:
-            r.font.name = "Arial"
+            r.font.name = "Times New Roman"
             r.font.bold = True
-            r.font.size = Pt(10)
+            r.font.size = Pt(12)
             r.font.color.rgb = RGBColor(255, 255, 255)
-        # Background màu xanh đậm
         shading = parse_xml(f'<w:shd {nsdecls("w")} w:fill="0F4C81"/>')
         cell._tc.get_or_add_tcPr().append(shading)
 
@@ -368,36 +420,38 @@ def export_docx_report(articles, output_dir):
 
         for cell in row_cells:
             for r in cell.paragraphs[0].runs:
-                r.font.name = "Arial"
-                r.font.size = Pt(9.5)
+                r.font.name = "Times New Roman"
+                r.font.size = Pt(12)
 
     doc.add_paragraph().paragraph_format.space_after = Pt(10)
 
     # 3. PHẦN II: TỔNG HỢP CÁC TIN TỨC TIÊU BIỂU THEO TỪNG CHUYÊN MỤC
     h2 = doc.add_heading(level=1)
-    h2.paragraph_format.space_before = Pt(14)
+    h2.paragraph_format.space_before = Pt(16)
     h2.paragraph_format.space_after = Pt(8)
-    r2 = h2.add_run("II. ĐIỂM TIN TIÊU BIỂU THEO TỪNG CHUYÊN MỤC")
-    r2.font.name = "Arial"
+    r2 = h2.add_run("II. ĐIỂM TIN TIÊU BIỂU THEO TỪNG CHUYÊN MỤC (10 - 15 TIN NỔI BẬT)")
+    r2.font.name = "Times New Roman"
+    r2.font.size = Pt(15)
+    r2.font.bold = True
     r2.font.color.rgb = RGBColor(15, 76, 129)
 
     desc_p = doc.add_paragraph()
     desc_p.paragraph_format.space_after = Pt(10)
-    desc_run = desc_p.add_run("Phần này tổng hợp tóm lược các xu hướng và tuyển chọn 3–5 bài viết quan trọng nhất trong 24 giờ qua của từng chuyên mục:")
-    desc_run.font.name = "Arial"
+    desc_run = desc_p.add_run("Phần này tuyển chọn 10–15 bài viết quan trọng và tiêu biểu nhất trong 24 giờ qua của từng chuyên mục:")
+    desc_run.font.name = "Times New Roman"
     desc_run.font.italic = True
-    desc_run.font.size = Pt(10)
+    desc_run.font.size = Pt(12)
 
     for cat, items in sorted_cats:
         synth = get_category_synthesis(cat, items)
         
         # Heading 2: Tên chuyên mục
         h_cat = doc.add_heading(level=2)
-        h_cat.paragraph_format.space_before = Pt(10)
+        h_cat.paragraph_format.space_before = Pt(12)
         h_cat.paragraph_format.space_after = Pt(4)
         rcat = h_cat.add_run(f"📌 {cat} ({len(items)} bài)")
-        rcat.font.name = "Arial"
-        rcat.font.size = Pt(12)
+        rcat.font.name = "Times New Roman"
+        rcat.font.size = Pt(14)
         rcat.font.bold = True
         rcat.font.color.rgb = RGBColor(27, 85, 155)
 
@@ -406,62 +460,64 @@ def export_docx_report(articles, output_dir):
         box_p.paragraph_format.left_indent = Inches(0.2)
         box_p.paragraph_format.space_after = Pt(6)
         r_box_title = box_p.add_run("Khái quát 24h: ")
-        r_box_title.font.name = "Arial"
+        r_box_title.font.name = "Times New Roman"
         r_box_title.font.bold = True
-        r_box_title.font.size = Pt(10)
+        r_box_title.font.size = Pt(12)
         r_box_title.font.color.rgb = RGBColor(40, 40, 40)
         
         r_box_text = box_p.add_run(synth['overview'])
-        r_box_text.font.name = "Arial"
-        r_box_text.font.size = Pt(10)
+        r_box_text.font.name = "Times New Roman"
+        r_box_text.font.size = Pt(12)
         r_box_text.font.italic = True
 
-        # Danh sách các tin tiêu biểu
+        # Danh sách 10 - 15 tin tiêu biểu
         for f_item in synth['featured']:
             f_p = doc.add_paragraph()
             f_p.paragraph_format.left_indent = Inches(0.25)
             f_p.paragraph_format.space_after = Pt(4)
             
-            # Bullet point
-            f_p.add_run("• ").bold = True
+            bullet_run = f_p.add_run("• ")
+            bullet_run.font.name = "Times New Roman"
+            bullet_run.font.size = Pt(12)
+            bullet_run.font.bold = True
             
-            # Link bài báo
             add_docx_hyperlink(f_p, f_item.get('url'), f_item.get('title'), color="0B5ED7", underline=True)
             
-            # Giờ đăng
             if f_item.get('pub_date'):
                 pdate_str = f_item['pub_date'].strftime('%H:%M %d/%m')
                 run_time = f_p.add_run(f"  ({pdate_str})")
-                run_time.font.size = Pt(8.5)
+                run_time.font.name = "Times New Roman"
+                run_time.font.size = Pt(12)
                 run_time.font.italic = True
-                run_time.font.color.rgb = RGBColor(120, 120, 120)
+                run_time.font.color.rgb = RGBColor(110, 110, 110)
 
-            # Sapo
             if f_item.get('summary'):
                 s_p = doc.add_paragraph()
                 s_p.paragraph_format.left_indent = Inches(0.5)
                 s_p.paragraph_format.space_after = Pt(6)
                 s_run = s_p.add_run(f_item.get('summary'))
-                s_run.font.name = "Arial"
-                s_run.font.size = Pt(9.5)
+                s_run.font.name = "Times New Roman"
+                s_run.font.size = Pt(12)
                 s_run.font.color.rgb = RGBColor(60, 60, 60)
 
     # 4. PHẦN III: DANH MỤC CHI TIẾT TOÀN BỘ BÀI VIẾT
     doc.add_page_break()
     h3 = doc.add_heading(level=1)
-    h3.paragraph_format.space_before = Pt(14)
+    h3.paragraph_format.space_before = Pt(16)
     h3.paragraph_format.space_after = Pt(8)
     r3 = h3.add_run("III. DANH MỤC CHI TIẾT TOÀN BỘ BÀI VIẾT THEO CHUYÊN MỤC")
-    r3.font.name = "Arial"
+    r3.font.name = "Times New Roman"
+    r3.font.size = Pt(15)
+    r3.font.bold = True
     r3.font.color.rgb = RGBColor(15, 76, 129)
 
     for cat, items in sorted_cats:
         h_cat = doc.add_heading(level=2)
-        h_cat.paragraph_format.space_before = Pt(10)
+        h_cat.paragraph_format.space_before = Pt(12)
         h_cat.paragraph_format.space_after = Pt(4)
         rcat = h_cat.add_run(f"📂 {cat} ({len(items)} bài)")
-        rcat.font.name = "Arial"
-        rcat.font.size = Pt(11)
+        rcat.font.name = "Times New Roman"
+        rcat.font.size = Pt(14)
         rcat.font.bold = True
         rcat.font.color.rgb = RGBColor(33, 37, 41)
 
@@ -470,23 +526,28 @@ def export_docx_report(articles, output_dir):
             p_art.paragraph_format.left_indent = Inches(0.15)
             p_art.paragraph_format.space_after = Pt(3)
 
-            p_art.add_run("- ").bold = True
+            bullet_r = p_art.add_run("- ")
+            bullet_r.font.name = "Times New Roman"
+            bullet_r.font.size = Pt(12)
+            bullet_r.font.bold = True
+
             add_docx_hyperlink(p_art, item.get('url'), item.get('title'), color="0B5ED7", underline=True)
 
             if item.get('pub_date'):
                 pdate_str = item['pub_date'].strftime('%H:%M %d/%m')
                 r_time = p_art.add_run(f"  [{pdate_str}]")
-                r_time.font.size = Pt(8.5)
+                r_time.font.name = "Times New Roman"
+                r_time.font.size = Pt(12)
                 r_time.font.italic = True
-                r_time.font.color.rgb = RGBColor(120, 120, 120)
+                r_time.font.color.rgb = RGBColor(110, 110, 110)
 
             if item.get('summary'):
                 p_sum = doc.add_paragraph()
                 p_sum.paragraph_format.left_indent = Inches(0.35)
                 p_sum.paragraph_format.space_after = Pt(4)
                 r_s = p_sum.add_run(item.get('summary'))
-                r_s.font.name = "Arial"
-                r_s.font.size = Pt(9)
+                r_s.font.name = "Times New Roman"
+                r_s.font.size = Pt(12)
                 r_s.font.color.rgb = RGBColor(80, 80, 80)
 
     doc.save(docx_path)
@@ -514,7 +575,7 @@ def export_reports(articles, output_dir):
     with open(json_path, 'w', encoding='utf-8') as f:
         json.dump(json_data, f, ensure_ascii=False, indent=2)
 
-    # 2. Markdown Export (kèm mục Điểm Tin Tiêu Biểu)
+    # 2. Markdown Export (kèm mục Điểm Tin Tiêu Biểu 10 - 15 tin)
     md_path = os.path.join(output_dir, f"cafef_digest_{date_str}_{time_str}.md")
     groups = group_by_category(articles)
     sorted_cats = sorted(groups.items(), key=lambda x: len(x[1]), reverse=True)
@@ -522,7 +583,7 @@ def export_reports(articles, output_dir):
     with open(md_path, 'w', encoding='utf-8') as f:
         f.write(f"# 📰 Báo Cáo Tổng Hợp Tin Tức CafeF 24 Giờ Qua\n\n")
         f.write(f"> **Thời gian tạo:** {now.strftime('%d/%m/%Y %H:%M:%S')} (Giờ Hà Nội)\n")
-        f.write(f"> **Tổng số bài viết:** {len(articles)} bài\n")
+        f.write(f"> **Tổng số bài viết:** {len(articles)} bài (Đã lọc bỏ Sống & Lifestyle)\n")
         f.write(f"> **Nguồn:** [CafeF.vn](https://cafef.vn/)\n\n")
         
         # Thống kê nhanh
@@ -533,8 +594,8 @@ def export_reports(articles, output_dir):
             f.write(f"| {i} | **{cat}** | {len(items)} bài |\n")
         f.write("\n---\n\n")
 
-        # Điểm tin tiêu biểu
-        f.write("## 🌟 II. Điểm Tin Tiêu Biểu Theo Từng Chuyên Mục\n\n")
+        # Điểm tin tiêu biểu 10 - 15 tin
+        f.write("## 🌟 II. Điểm Tin Tiêu Biểu Theo Từng Chuyên Mục (10 - 15 Tin Nổi Bật)\n\n")
         for cat, items in sorted_cats:
             synth = get_category_synthesis(cat, items)
             f.write(f"### 📌 {cat} ({len(items)} bài)\n\n")
