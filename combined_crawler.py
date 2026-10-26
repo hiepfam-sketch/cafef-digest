@@ -1,0 +1,746 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Unified Financial & Investment Daily Digest (CafeF & Báo Đầu Tư)
+Hợp nhất thu thập tin tức 24h từ cả 2 tờ báo kinh tế hàng đầu:
+- CafeF (cafef.vn)
+- Báo Đầu Tư (baodautu.vn)
+Xuất 1 Báo cáo Word (.docx) duy nhất (Font Times New Roman, size >= 12)
+và gửi 1 Email tổng hợp duy nhất mỗi sáng.
+"""
+
+import os
+import sys
+import re
+import html
+import json
+import argparse
+from datetime import datetime, timezone, timedelta
+from concurrent.futures import ThreadPoolExecutor
+
+# Hỗ trợ Word (.docx)
+try:
+    import docx
+    from docx.shared import Inches, Pt, RGBColor
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.enum.table import WD_TABLE_ALIGNMENT
+    from docx.oxml import parse_xml
+    from docx.oxml.ns import nsdecls
+    from docx.opc.constants import RELATIONSHIP_TYPE
+    DOCX_AVAILABLE = True
+except ImportError:
+    DOCX_AVAILABLE = False
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from cafef_crawler import crawl_cafef_news
+from baodautu_crawler import crawl_baodautu_news
+
+try:
+    from email_sender import send_digest_email
+    EMAIL_AVAILABLE = True
+except ImportError:
+    EMAIL_AVAILABLE = False
+
+# Đảm bảo mã hóa UTF-8 cho console
+if sys.stdout.encoding != 'utf-8':
+    try:
+        sys.stdout.reconfigure(encoding='utf-8')
+    except Exception:
+        pass
+
+VN_TZ = timezone(timedelta(hours=7))
+
+# 7 Trụ cột chuyên mục chuẩn hóa hợp nhất
+STANDARDIZED_CATEGORIES = {
+    "Thị trường Chứng khoán & Tài chính - Ngân hàng": {
+        "icon": "📈",
+        "keywords": ["chứng khoán", "ngân hàng", "tài chính", "bảo hiểm", "cổ tức", "lãi suất", "tín dụng"],
+        "overview": "Tổng hợp diễn biến phân hóa dòng tiền trên thị trường chứng khoán, thanh khoản và lãi suất huy động hệ thống ngân hàng, chính sách tín dụng và kết quả kinh doanh quý."
+    },
+    "Kinh tế Vĩ mô, Đầu tư & Chính sách": {
+        "icon": "🏛️",
+        "keywords": ["vĩ mô", "đầu tư", "toàn cảnh", "thời sự", "pháp luật", "bền vững", "chính sách", "quốc hội", "fdi", "giải ngân", "cao tốc", "hạ tầng"],
+        "overview": "Điểm tin các quyết sách điều hành vĩ mô từ Chính phủ và Quốc hội, tiến độ giải ngân vốn đầu tư công các đại dự án giao thông, thu hút dòng vốn FDI và cam kết hợp tác quốc tế."
+    },
+    "Bất động sản & Hạ tầng đô thị": {
+        "icon": "🏙️",
+        "keywords": ["địa ốc", "bất động sản", "nhà ở", "đất đai", "quy hoạch", "đô thị", "chung cư", "khu công nghiệp"],
+        "overview": "Cập nhật tiến trình hoàn thiện khung khổ pháp lý đất đai - nhà ở, quy hoạch phân khu các địa phương, nguồn cung nhà ở xã hội và bất động sản khu công nghiệp."
+    },
+    "Doanh nghiệp & Doanh nhân": {
+        "icon": "🏢",
+        "keywords": ["doanh nghiệp", "kinh doanh", "doanh nhân", "sức khỏe doanh nghiệp", "thương trường", "sản xuất"],
+        "overview": "Ghi nhận chiến lược mở rộng thị trường, chuyển đổi mô hình kinh doanh, thương vụ đầu tư mới và nỗ lực nâng cao năng lực cạnh tranh của các tập đoàn, doanh nghiệp."
+    },
+    "Kinh tế số & Đổi mới sáng tạo": {
+        "icon": "📱",
+        "keywords": ["kinh tế số", "công nghệ", "số hóa", "bán dẫn", "ai", "dữ liệu", "an ninh mạng", "khoa học"],
+        "overview": "Tập trung vào cuộc đua trí tuệ nhân tạo (AI), ngành công nghiệp vi mạch bán dẫn, chuyển đổi số quy trình quản trị và các tiêu chuẩn bảo mật dữ liệu số."
+    },
+    "Kinh tế & Tài chính Quốc tế": {
+        "icon": "🌐",
+        "keywords": ["quốc tế", "thế giới", "toàn cầu", "mỹ", "châu á", "châu âu", "trung quốc", "fed"],
+        "overview": "Bao quát các xu hướng địa chính trị, chính sách tiền tệ của các ngân hàng trung ương lớn, biến động giá hàng hóa năng lượng và chuỗi cung ứng toàn cầu."
+    },
+    "Thị trường Hàng hóa & Tiêu dùng": {
+        "icon": "🛍️",
+        "keywords": ["thị trường", "tiêu dùng", "hàng hóa", "giá cả", "ô tô", "xe máy", "bán lẻ"],
+        "overview": "Diễn biến giá cả các mặt hàng thiết yếu, xu hướng tiêu dùng thông minh và thị trường bán lẻ, phương tiện giao thông trong nước."
+    }
+}
+
+def map_to_standard_category(cat_name, title=""):
+    """Phân loại thông minh bài viết từ CafeF hoặc Báo Đầu Tư vào 1 trong 7 nhóm trụ cột"""
+    text_to_check = f"{cat_name} {title}".lower()
+    
+    # Ưu tiên theo thứ tự từ khóa đặc thù
+    if any(k in text_to_check for k in ["chứng khoán", "cổ phiếu", "vn-index", "ngân hàng", "lãi suất", "tín dụng", "bảo hiểm", "đầu tư tài chính"]):
+        return "Thị trường Chứng khoán & Tài chính - Ngân hàng"
+    if any(k in text_to_check for k in ["bất động sản", "địa ốc", "nhà ở", "đất đai", "quy hoạch đô thị", "chung cư"]):
+        return "Bất động sản & Hạ tầng đô thị"
+    if any(k in text_to_check for k in ["kinh tế số", "trí tuệ nhân tạo", "bán dẫn", "an ninh mạng", "công nghệ", "số hóa"]):
+        return "Kinh tế số & Đổi mới sáng tạo"
+    if any(k in text_to_check for k in ["quốc tế", "toàn cầu", "thế giới", "địa chính trị"]):
+        return "Kinh tế & Tài chính Quốc tế"
+    if any(k in text_to_check for k in ["doanh nghiệp", "doanh nhân", "kinh doanh", "sản xuất", "hagl", "vinfast", "tập đoàn"]):
+        return "Doanh nghiệp & Doanh nhân"
+    if any(k in text_to_check for k in ["vĩ mô", "đầu tư công", "fdi", "cao tốc", "chính sách", "quốc hội", "thời sự đầu tư", "toàn cảnh đầu tư"]):
+        return "Kinh tế Vĩ mô, Đầu tư & Chính sách"
+    if any(k in text_to_check for k in ["thị trường", "tiêu dùng", "ô tô", "xe máy", "giá cả"]):
+        return "Thị trường Hàng hóa & Tiêu dùng"
+
+    return "Kinh tế Vĩ mô, Đầu tư & Chính sách"
+
+def crawl_and_combine_all(hours=24):
+    """Cào dữ liệu song song từ cả CafeF và Báo Đầu Tư, chuẩn hóa và gắn nhãn nguồn"""
+    print("="*65)
+    print(f"[*] BẮT ĐẦU THU THẬP TỔNG HỢP CAFEF VÀ BÁO ĐẦU TƯ ({hours} GIỜ QUA)")
+    print("="*65)
+
+    cafef_articles = []
+    baodautu_articles = []
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        f_cafef = executor.submit(crawl_cafef_news, hours=hours, max_workers=25)
+        f_baodautu = executor.submit(crawl_baodautu_news, hours=hours, max_workers=25)
+
+        try:
+            cafef_articles = f_cafef.result()
+        except Exception as e:
+            print(f"[!] Lỗi khi cào CafeF: {e}")
+
+        try:
+            baodautu_articles = f_baodautu.result()
+        except Exception as e:
+            print(f"[!] Lỗi khi cào Báo Đầu Tư: {e}")
+
+    # Gắn thẻ nguồn rõ ràng cho từng bài
+    for a in cafef_articles:
+        a['source'] = 'CafeF'
+        a['std_category'] = map_to_standard_category(a.get('category', ''), a.get('title', ''))
+
+    for a in baodautu_articles:
+        a['source'] = 'Báo Đầu Tư'
+        a['std_category'] = map_to_standard_category(a.get('category', ''), a.get('title', ''))
+
+    all_articles = cafef_articles + baodautu_articles
+    
+    # Sắp xếp bài viết theo thời gian mới nhất
+    all_articles.sort(key=lambda x: x.get('pub_date') or datetime.min.replace(tzinfo=VN_TZ), reverse=True)
+
+    print("\n" + "="*65)
+    print(f"[✓] TỔNG KẾT DỮ LIỆU THU THẬP:")
+    print(f"    - Nguồn CafeF:       {len(cafef_articles)} bài")
+    print(f"    - Nguồn Báo Đầu Tư:  {len(baodautu_articles)} bài")
+    print(f"    - Tổng hợp chung:    {len(all_articles)} bài viết")
+    print("="*65 + "\n")
+
+    return all_articles, len(cafef_articles), len(baodautu_articles)
+
+def add_docx_hyperlink(paragraph, url, text, color="0B5ED7", underline=True):
+    """Thêm liên kết vào Word (Font Times New Roman, cỡ 12)"""
+    if not DOCX_AVAILABLE:
+        return
+    try:
+        part = paragraph.part
+        r_id = part.relate_to(url, RELATIONSHIP_TYPE.HYPERLINK, is_external=True)
+        hyperlink = parse_xml(f'<w:hyperlink xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="{r_id}" w:history="1"/>')
+        new_run = parse_xml(f'<w:r xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>')
+        rPr = parse_xml(f'<w:rPr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/><w:sz w:val="24"/><w:szCs w:val="24"/><w:b/><w:color w:val="{color}"/><w:u w:val="{"single" if underline else "none"}"/></w:rPr>')
+        new_run.append(rPr)
+        t = parse_xml(f'<w:t xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xml:space="preserve">{html.escape(text)}</w:t>')
+        new_run.append(t)
+        hyperlink.append(new_run)
+        paragraph._p.append(hyperlink)
+    except Exception:
+        run = paragraph.add_run(text)
+        run.font.name = "Times New Roman"
+        run.font.size = Pt(12)
+        run.font.bold = True
+        run.font.color.rgb = RGBColor(11, 94, 215)
+        run.font.underline = underline
+
+def export_combined_docx(articles, cafef_count, baodautu_count, output_dir):
+    """Xuất file Word Hợp nhất: Font Times New Roman, cỡ chữ tối thiểu 12"""
+    if not DOCX_AVAILABLE:
+        return None
+
+    now = datetime.now(VN_TZ)
+    date_str = now.strftime('%Y-%m-%d')
+    time_str = now.strftime('%H%M%S')
+    docx_path = os.path.join(output_dir, f"combined_digest_{date_str}_{time_str}.docx")
+
+    doc = docx.Document()
+
+    for section in doc.sections:
+        section.top_margin = Inches(0.8)
+        section.bottom_margin = Inches(0.8)
+        section.left_margin = Inches(0.9)
+        section.right_margin = Inches(0.9)
+
+    style_normal = doc.styles['Normal']
+    font_normal = style_normal.font
+    font_normal.name = 'Times New Roman'
+    font_normal.size = Pt(12)
+    font_normal.color.rgb = RGBColor(33, 37, 41)
+
+    # Tiêu đề chính
+    title_p = doc.add_paragraph()
+    title_p.paragraph_format.space_before = Pt(0)
+    title_p.paragraph_format.space_after = Pt(4)
+    title_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    run_t = title_p.add_run("BÁO CÁO TỔNG HỢP TIN TỨC KINH TẾ & ĐẦU TƯ 24 GIỜ QUA")
+    run_t.font.name = "Times New Roman"
+    run_t.font.size = Pt(18)
+    run_t.font.bold = True
+    run_t.font.color.rgb = RGBColor(15, 76, 129)
+
+    # Subtitle
+    sub_p = doc.add_paragraph()
+    sub_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    sub_p.paragraph_format.space_after = Pt(16)
+    run_sub = sub_p.add_run(f"Thời gian: {now.strftime('%d/%m/%Y %H:%M:%S')}  |  Nguồn: CafeF ({cafef_count} bài) & Báo Đầu Tư ({baodautu_count} bài)  |  Tổng: {len(articles)} bài")
+    run_sub.font.name = "Times New Roman"
+    run_sub.font.size = Pt(12)
+    run_sub.font.italic = True
+    run_sub.font.color.rgb = RGBColor(108, 117, 125)
+
+    # Nhóm theo 7 trụ cột
+    grouped = {}
+    for cat in STANDARDIZED_CATEGORIES:
+        grouped[cat] = []
+    for a in articles:
+        cat = a.get('std_category') or "Kinh tế Vĩ mô, Đầu tư & Chính sách"
+        grouped.setdefault(cat, []).append(a)
+
+    # I. BẢNG THỐNG KÊ
+    h1 = doc.add_heading(level=1)
+    h1.paragraph_format.space_before = Pt(14)
+    h1.paragraph_format.space_after = Pt(6)
+    r1 = h1.add_run("I. BẢNG THỐNG KÊ SỐ LƯỢNG TIN THEO LĨNH VỰC TRỌNG TÂM")
+    r1.font.name = "Times New Roman"
+    r1.font.size = Pt(15)
+    r1.font.bold = True
+    r1.font.color.rgb = RGBColor(15, 76, 129)
+
+    table = doc.add_table(rows=1, cols=4)
+    table.alignment = WD_TABLE_ALIGNMENT.CENTER
+    table.autofit = False
+
+    hdr_cells = table.rows[0].cells
+    hdr_cells[0].text = "STT"
+    hdr_cells[1].text = "Lĩnh vực kinh tế trọng tâm"
+    hdr_cells[2].text = "CafeF"
+    hdr_cells[3].text = "Báo Đầu Tư"
+    
+    widths = [Inches(0.6), Inches(3.6), Inches(1.1), Inches(1.2)]
+    for i, w in enumerate(widths):
+        hdr_cells[i].width = w
+
+    for cell in hdr_cells:
+        cell_p = cell.paragraphs[0]
+        cell_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        for r in cell_p.runs:
+            r.font.name = "Times New Roman"
+            r.font.bold = True
+            r.font.size = Pt(12)
+            r.font.color.rgb = RGBColor(255, 255, 255)
+        shading = parse_xml(f'<w:shd {nsdecls("w")} w:fill="0F4C81"/>')
+        cell._tc.get_or_add_tcPr().append(shading)
+
+    idx = 1
+    for cat, items in grouped.items():
+        if not items:
+            continue
+        row_cells = table.add_row().cells
+        for i, w in enumerate(widths):
+            row_cells[i].width = w
+
+        c_count = sum(1 for x in items if x.get('source') == 'CafeF')
+        b_count = sum(1 for x in items if x.get('source') == 'Báo Đầu Tư')
+
+        row_cells[0].text = str(idx)
+        row_cells[0].paragraphs[0].alignment = WD_ALIGN_PARAGRAPH.CENTER
+        row_cells[1].text = cat
+        row_cells[2].text = f"{c_count} bài"
+        row_cells[2].paragraphs[0].alignment = WD_ALIGN_PARAGRAPH.CENTER
+        row_cells[3].text = f"{b_count} bài"
+        row_cells[3].paragraphs[0].alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+        if idx % 2 == 0:
+            for cell in row_cells:
+                shading = parse_xml(f'<w:shd {nsdecls("w")} w:fill="F2F5F8"/>')
+                cell._tc.get_or_add_tcPr().append(shading)
+
+        for cell in row_cells:
+            for r in cell.paragraphs[0].runs:
+                r.font.name = "Times New Roman"
+                r.font.size = Pt(12)
+        idx += 1
+
+    doc.add_paragraph().paragraph_format.space_after = Pt(10)
+
+    # II. ĐIỂM TIN TIÊU BIỂU (10 - 15 TIN NỔI BẬT MỖI MỤC)
+    h2 = doc.add_heading(level=1)
+    h2.paragraph_format.space_before = Pt(16)
+    h2.paragraph_format.space_after = Pt(8)
+    r2 = h2.add_run("II. ĐIỂM TIN TIÊU BIỂU THEO LĨNH VỰC (10 - 15 TIN NỔI BẬT)")
+    r2.font.name = "Times New Roman"
+    r2.font.size = Pt(15)
+    r2.font.bold = True
+    r2.font.color.rgb = RGBColor(15, 76, 129)
+
+    desc_p = doc.add_paragraph()
+    desc_p.paragraph_format.space_after = Pt(10)
+    desc_run = desc_p.add_run("Tuyển chọn 10–15 tin bài cốt lõi nhất trong 24 giờ qua từ cả CafeF và Báo Đầu Tư:")
+    desc_run.font.name = "Times New Roman"
+    desc_run.font.italic = True
+    desc_run.font.size = Pt(12)
+
+    for cat, items in grouped.items():
+        if not items:
+            continue
+        
+        info = STANDARDIZED_CATEGORIES.get(cat, {"icon": "📌", "overview": ""})
+        icon = info.get("icon", "📌")
+        overview = info.get("overview", "")
+
+        # Chọn 10 - 15 tin tiêu biểu
+        valid_items = [i for i in items if i.get('summary') and len(i.get('summary', '')) > 20]
+        if not valid_items:
+            valid_items = items
+        limit = min(15, len(valid_items))
+        featured = valid_items[:limit]
+
+        h_cat = doc.add_heading(level=2)
+        h_cat.paragraph_format.space_before = Pt(12)
+        h_cat.paragraph_format.space_after = Pt(4)
+        rcat = h_cat.add_run(f"{icon} {cat} ({len(items)} bài • Tuyển chọn {len(featured)} tin)")
+        rcat.font.name = "Times New Roman"
+        rcat.font.size = Pt(14)
+        rcat.font.bold = True
+        rcat.font.color.rgb = RGBColor(27, 85, 155)
+
+        box_p = doc.add_paragraph()
+        box_p.paragraph_format.left_indent = Inches(0.2)
+        box_p.paragraph_format.space_after = Pt(6)
+        r_box_title = box_p.add_run("Tóm lược: ")
+        r_box_title.font.name = "Times New Roman"
+        r_box_title.font.bold = True
+        r_box_title.font.size = Pt(12)
+
+        r_box_text = box_p.add_run(overview)
+        r_box_text.font.name = "Times New Roman"
+        r_box_text.font.size = Pt(12)
+        r_box_text.font.italic = True
+
+        for f_item in featured:
+            f_p = doc.add_paragraph()
+            f_p.paragraph_format.left_indent = Inches(0.25)
+            f_p.paragraph_format.space_after = Pt(4)
+
+            # Bullet & Nhãn Nguồn
+            source_tag = f"[{f_item.get('source', '')}] "
+            r_tag = f_p.add_run(f"• {source_tag}")
+            r_tag.font.name = "Times New Roman"
+            r_tag.font.size = Pt(12)
+            r_tag.font.bold = True
+            r_tag.font.color.rgb = RGBColor(15, 76, 129) if f_item.get('source') == 'CafeF' else RGBColor(192, 41, 43)
+
+            add_docx_hyperlink(f_p, f_item.get('url'), f_item.get('title'), color="0B5ED7", underline=True)
+
+            if f_item.get('pub_date'):
+                pdate_str = f_item['pub_date'].strftime('%H:%M %d/%m')
+                run_time = f_p.add_run(f"  ({pdate_str})")
+                run_time.font.name = "Times New Roman"
+                run_time.font.size = Pt(12)
+                run_time.font.italic = True
+                run_time.font.color.rgb = RGBColor(110, 110, 110)
+
+            if f_item.get('summary'):
+                s_p = doc.add_paragraph()
+                s_p.paragraph_format.left_indent = Inches(0.5)
+                s_p.paragraph_format.space_after = Pt(6)
+                s_run = s_p.add_run(f_item.get('summary'))
+                s_run.font.name = "Times New Roman"
+                s_run.font.size = Pt(12)
+                s_run.font.color.rgb = RGBColor(60, 60, 60)
+
+    # III. DANH MỤC CHI TIẾT
+    doc.add_page_break()
+    h3 = doc.add_heading(level=1)
+    h3.paragraph_format.space_before = Pt(16)
+    h3.paragraph_format.space_after = Pt(8)
+    r3 = h3.add_run("III. DANH MỤC CHI TIẾT TOÀN BỘ BÀI VIẾT (CAFEF & BÁO ĐẦU TƯ)")
+    r3.font.name = "Times New Roman"
+    r3.font.size = Pt(15)
+    r3.font.bold = True
+    r3.font.color.rgb = RGBColor(15, 76, 129)
+
+    for cat, items in grouped.items():
+        if not items:
+            continue
+        h_cat = doc.add_heading(level=2)
+        h_cat.paragraph_format.space_before = Pt(12)
+        h_cat.paragraph_format.space_after = Pt(4)
+        rcat = h_cat.add_run(f"📂 {cat} ({len(items)} bài)")
+        rcat.font.name = "Times New Roman"
+        rcat.font.size = Pt(14)
+        rcat.font.bold = True
+        rcat.font.color.rgb = RGBColor(33, 37, 41)
+
+        for item in items:
+            p_art = doc.add_paragraph()
+            p_art.paragraph_format.left_indent = Inches(0.15)
+            p_art.paragraph_format.space_after = Pt(3)
+
+            src_tag = f"- [{item.get('source')}] "
+            bullet_r = p_art.add_run(src_tag)
+            bullet_r.font.name = "Times New Roman"
+            bullet_r.font.size = Pt(12)
+            bullet_r.font.bold = True
+
+            add_docx_hyperlink(p_art, item.get('url'), item.get('title'), color="0B5ED7", underline=True)
+
+            if item.get('pub_date'):
+                pdate_str = item['pub_date'].strftime('%H:%M %d/%m')
+                r_time = p_art.add_run(f"  [{pdate_str}]")
+                r_time.font.name = "Times New Roman"
+                r_time.font.size = Pt(12)
+                r_time.font.italic = True
+                r_time.font.color.rgb = RGBColor(110, 110, 110)
+
+            if item.get('summary'):
+                p_sum = doc.add_paragraph()
+                p_sum.paragraph_format.left_indent = Inches(0.35)
+                p_sum.paragraph_format.space_after = Pt(4)
+                r_s = p_sum.add_run(item.get('summary'))
+                r_s.font.name = "Times New Roman"
+                r_s.font.size = Pt(12)
+                r_s.font.color.rgb = RGBColor(80, 80, 80)
+
+    doc.save(docx_path)
+    return docx_path
+
+def build_combined_html_email(articles, cafef_count, baodautu_count, date_str):
+    """Xây dựng 1 Email duy nhất tổng hợp cả CafeF & Báo Đầu Tư"""
+    total = len(articles)
+    grouped = {}
+    for cat in STANDARDIZED_CATEGORIES:
+        grouped[cat] = []
+    for a in articles:
+        cat = a.get('std_category') or "Kinh tế Vĩ mô, Đầu tư & Chính sách"
+        grouped.setdefault(cat, []).append(a)
+
+    # Thống kê nhanh theo nhãn
+    badges_html = f"""
+    <span style="display:inline-block; font-family:'Times New Roman', Times, serif; background-color:#e2e8f0; color:#1a202c; padding:6px 14px; margin:4px 3px; border-radius:16px; font-size:14px; font-weight:bold;">
+        📊 Tổng: {total} bài
+    </span>
+    <span style="display:inline-block; font-family:'Times New Roman', Times, serif; background-color:#ebf8ff; color:#2b6cb0; padding:6px 14px; margin:4px 3px; border-radius:16px; font-size:14px; font-weight:bold;">
+        🔵 CafeF: {cafef_count} bài
+    </span>
+    <span style="display:inline-block; font-family:'Times New Roman', Times, serif; background-color:#feebc8; color:#c05621; padding:6px 14px; margin:4px 3px; border-radius:16px; font-size:14px; font-weight:bold;">
+        🔴 Báo Đầu Tư: {baodautu_count} bài
+    </span>
+    """
+
+    sections_html = ""
+    for cat, items in grouped.items():
+        if not items:
+            continue
+        info = STANDARDIZED_CATEGORIES.get(cat, {"icon": "📌", "overview": ""})
+        icon = info.get("icon", "📌")
+
+        valid = [i for i in items if i.get('summary') and len(i.get('summary', '')) > 20]
+        if not valid:
+            valid = items
+        limit = min(15, len(valid))
+        featured = valid[:limit]
+
+        items_html = ""
+        for idx, item in enumerate(featured, 1):
+            title = item.get('title', '')
+            url = item.get('url', '#')
+            summary = item.get('summary', '')
+            source = item.get('source', '')
+            tag_color = "#0f4c81" if source == "CafeF" else "#c0292b"
+            bg_tag = "#ebf8ff" if source == "CafeF" else "#fff5f5"
+
+            pub_str = ""
+            if item.get('pub_date'):
+                if isinstance(item['pub_date'], str):
+                    pub_str = item['pub_date'][:16]
+                else:
+                    pub_str = item['pub_date'].strftime('%H:%M %d/%m')
+
+            time_badge = f'<span style="font-family:\'Times New Roman\', Times, serif; font-size:13px; color:#4a5568; background:#edf2f7; padding:2px 8px; border-radius:4px; margin-left:8px; font-style:italic;">{pub_str}</span>' if pub_str else ""
+            summary_p = f'<p style="margin:5px 0 0 0; font-family:\'Times New Roman\', Times, serif; font-size:15px; color:#2d3748; line-height:1.6; font-style:italic;">{summary}</p>' if summary else ""
+
+            items_html += f"""
+            <div style="margin-bottom:14px; padding:12px 16px; background-color:#ffffff; border-left:4px solid {tag_color}; border-radius:4px; box-shadow:0 1px 4px rgba(0,0,0,0.05);">
+                <div style="line-height:1.4;">
+                    <span style="display:inline-block; font-family:'Times New Roman', Times, serif; font-size:12px; font-weight:bold; color:{tag_color}; background:{bg_tag}; padding:2px 8px; border-radius:4px; margin-right:6px;">{source}</span>
+                    <a href="{url}" target="_blank" style="font-family:'Times New Roman', Times, serif; font-size:16px; font-weight:bold; color:#0b5ed7; text-decoration:none;">
+                        {title}
+                    </a>
+                    {time_badge}
+                </div>
+                {summary_p}
+            </div>
+            """
+
+        sections_html += f"""
+        <div style="margin-top:24px;">
+            <div style="font-family:'Times New Roman', Times, serif; font-size:19px; font-weight:bold; color:#0f4c81; padding-bottom:8px; border-bottom:2px solid #cbd5e0; margin-bottom:12px;">
+                {icon} {cat} <span style="font-size:14px; font-weight:normal; color:#4a5568;">({len(items)} bài • Tuyển chọn {len(featured)} tin nổi bật)</span>
+            </div>
+            {items_html}
+        </div>
+        """
+
+    html = f"""
+    <!DOCTYPE html>
+    <html lang="vi">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Bản Tin Kinh Tế & Đầu Tư 24h</title>
+    </head>
+    <body style="font-family:'Times New Roman', Times, serif; background-color:#f4f7f9; margin:0; padding:16px; color:#1a202c; font-size:15px;">
+        <table align="center" border="0" cellpadding="0" cellspacing="0" width="100%" style="max-width:750px; background-color:#ffffff; border-radius:8px; overflow:hidden; box-shadow:0 4px 12px rgba(0,0,0,0.08);">
+            <!-- HEADER -->
+            <tr>
+                <td style="background:linear-gradient(135deg, #0f4c81 0%, #1e6091 100%); padding:28px 24px; text-align:center; color:#ffffff;">
+                    <h1 style="margin:0 0 8px 0; font-family:'Times New Roman', Times, serif; font-size:24px; font-weight:bold; letter-spacing:0.5px;">📰 BẢN TIN TỔNG HỢP KINH TẾ & ĐẦU TƯ 24H</h1>
+                    <p style="margin:0; font-family:'Times New Roman', Times, serif; font-size:15px; opacity:0.95;">
+                        Ngày {date_str} • Báo cáo chung hợp nhất từ <strong>CafeF</strong> và <strong>Báo Đầu Tư</strong>
+                    </p>
+                </td>
+            </tr>
+
+            <!-- CONTENT BODY -->
+            <tr>
+                <td style="padding:24px;">
+                    <!-- STATS BADGES -->
+                    <div style="margin-bottom:20px; text-align:center;">
+                        {badges_html}
+                    </div>
+
+                    <!-- FEATURED SECTIONS -->
+                    {sections_html}
+
+                    <!-- ATTACHMENT NOTICE -->
+                    <div style="margin-top:28px; padding:16px; background-color:#ebf8ff; border-radius:6px; border:1px dashed #3182ce; text-align:center;">
+                        <span style="font-size:18px;">📎</span>
+                        <span style="font-family:'Times New Roman', Times, serif; font-size:15px; color:#2b6cb0; font-weight:bold; margin-left:6px;">
+                            Báo cáo Word (.docx) hợp nhất toàn bộ bài viết từ cả 2 báo đã được đính kèm (Font Times New Roman, cỡ 12+).
+                        </span>
+                    </div>
+                </td>
+            </tr>
+
+            <!-- FOOTER -->
+            <tr>
+                <td style="background-color:#f8fafc; padding:18px 24px; text-align:center; border-top:1px solid #e2e8f0; font-family:'Times New Roman', Times, serif; font-size:14px; color:#718096;">
+                    Báo cáo được tổng hợp tự động bởi <strong>Antigravity AI Assistant</strong> • Nguồn: <a href="https://cafef.vn" target="_blank" style="color:#0f4c81; font-weight:bold; text-decoration:none;">CafeF.vn</a> & <a href="https://baodautu.vn" target="_blank" style="color:#c0292b; font-weight:bold; text-decoration:none;">Báo Đầu Tư</a>
+                </td>
+            </tr>
+        </table>
+    </body>
+    </html>
+    """
+    return html
+
+def export_reports(articles, cafef_count, baodautu_count, output_dir):
+    """Xuất báo cáo chung đầy đủ 3 định dạng: Markdown, JSON và Word (.docx)"""
+    os.makedirs(output_dir, exist_ok=True)
+    now = datetime.now(VN_TZ)
+    date_str = now.strftime('%Y-%m-%d')
+    time_str = now.strftime('%H%M%S')
+
+    # 1. JSON
+    json_path = os.path.join(output_dir, f"combined_digest_{date_str}_{time_str}.json")
+    json_data = []
+    for a in articles:
+        json_data.append({
+            'source': a.get('source'),
+            'title': a.get('title'),
+            'std_category': a.get('std_category'),
+            'original_category': a.get('category'),
+            'summary': a.get('summary'),
+            'url': a.get('url'),
+            'pub_date': a.get('pub_date').isoformat() if a.get('pub_date') else None
+        })
+    with open(json_path, 'w', encoding='utf-8') as f:
+        json.dump(json_data, f, ensure_ascii=False, indent=2)
+
+    # 2. Markdown
+    md_path = os.path.join(output_dir, f"combined_digest_{date_str}_{time_str}.md")
+    grouped = {}
+    for cat in STANDARDIZED_CATEGORIES:
+        grouped[cat] = []
+    for a in articles:
+        cat = a.get('std_category') or "Kinh tế Vĩ mô, Đầu tư & Chính sách"
+        grouped.setdefault(cat, []).append(a)
+
+    with open(md_path, 'w', encoding='utf-8') as f:
+        f.write(f"# 📰 Báo Cáo Tổng Hợp Tin Tức Kinh Tế & Đầu Tư 24 Giờ Qua (CafeF & Báo Đầu Tư)\n\n")
+        f.write(f"> **Thời gian tạo:** {now.strftime('%d/%m/%Y %H:%M:%S')} (Giờ Hà Nội)\n")
+        f.write(f"> **Tổng số bài viết:** {len(articles)} bài (CafeF: {cafef_count} bài | Báo Đầu Tư: {baodautu_count} bài)\n")
+        f.write(f"> **Nguồn:** [CafeF.vn](https://cafef.vn/) & [baodautu.vn](https://baodautu.vn/)\n\n")
+
+        f.write("## 📊 I. Thống Kê Theo Lĩnh Vực Trọng Tâm\n\n")
+        f.write("| STT | Lĩnh vực | CafeF | Báo Đầu Tư | Tổng cộng |\n")
+        f.write("| :---: | :--- | :---: | :---: | :---: |\n")
+        idx = 1
+        for cat, items in grouped.items():
+            if not items:
+                continue
+            c_cnt = sum(1 for x in items if x.get('source') == 'CafeF')
+            b_cnt = sum(1 for x in items if x.get('source') == 'Báo Đầu Tư')
+            f.write(f"| {idx} | **{cat}** | {c_cnt} bài | {b_cnt} bài | **{len(items)} bài** |\n")
+            idx += 1
+        f.write("\n---\n\n")
+
+        f.write("## 🌟 II. Điểm Tin Tiêu Biểu Theo Lĩnh Vực (10 - 15 Tin Nổi Bật)\n\n")
+        for cat, items in grouped.items():
+            if not items:
+                continue
+            info = STANDARDIZED_CATEGORIES.get(cat, {"icon": "📌", "overview": ""})
+            valid = [i for i in items if i.get('summary') and len(i.get('summary', '')) > 20]
+            if not valid:
+                valid = items
+            limit = min(15, len(valid))
+            featured = valid[:limit]
+
+            f.write(f"### {info.get('icon', '📌')} {cat} ({len(items)} bài • Tuyển chọn {len(featured)} tin)\n\n")
+            f.write(f"💡 *{info.get('overview', '')}*\n\n")
+            for f_item in featured:
+                pub_str = f_item['pub_date'].strftime('%H:%M %d/%m') if f_item.get('pub_date') else ''
+                src = f"[{f_item.get('source')}]"
+                f.write(f"- **{src}** [**{f_item.get('title')}**]({f_item.get('url')}) `({pub_str})`\n")
+                if f_item.get('summary'):
+                    f.write(f"  > {f_item.get('summary')}\n")
+            f.write("\n")
+        f.write("---\n\n")
+
+        f.write("## 📂 III. Danh Mục Chi Tiết Toàn Bộ Bài Viết\n\n")
+        for cat, items in grouped.items():
+            if not items:
+                continue
+            f.write(f"### {cat} ({len(items)} bài)\n\n")
+            for item in items:
+                pub_time_str = item['pub_date'].strftime('%H:%M %d/%m') if item.get('pub_date') else ''
+                src = f"[{item.get('source')}]"
+                f.write(f"- {src} [{item.get('title')}]({item.get('url')}) *({pub_time_str})*\n")
+                if item.get('summary'):
+                    f.write(f"  - {item.get('summary')}\n")
+            f.write("\n")
+
+    # 3. Word (.docx)
+    docx_path = export_combined_docx(articles, cafef_count, baodautu_count, output_dir)
+
+    return md_path, json_path, docx_path
+
+def send_combined_email(articles, cafef_count, baodautu_count, docx_path=None):
+    """Gửi email hợp nhất chứa cả CafeF & Báo Đầu Tư"""
+    from email_sender import load_email_config, smtplib, MIMEMultipart, MIMEText, MIMEBase, encoders
+
+    config = load_email_config()
+    if not config:
+        print("[!] Không tìm thấy cấu hình email.")
+        return False
+
+    sender = config.get("sender_email")
+    recipient = config.get("recipient_email")
+    app_pwd = config.get("app_password", "").strip()
+    smtp_server = config.get("smtp_server", "smtp.gmail.com")
+    smtp_port = config.get("smtp_port", 587)
+
+    if not app_pwd:
+        print("[!] Chưa có App Password để gửi mail.")
+        return False
+
+    now = datetime.now(VN_TZ)
+    date_str = now.strftime('%d/%m/%Y')
+
+    msg = MIMEMultipart('mixed')
+    msg['Subject'] = f"📰 [Daily Digest] Tổng hợp Tin tức Kinh tế & Đầu tư 24h (CafeF & Báo Đầu Tư) - {date_str}"
+    msg['From'] = f"Kinh tế & Đầu tư 24h <{sender}>"
+    msg['To'] = recipient
+
+    # HTML body
+    html_content = build_combined_html_email(articles, cafef_count, baodautu_count, date_str)
+    part_html = MIMEText(html_content, 'html', 'utf-8')
+    msg.attach(part_html)
+
+    # Đính kèm file docx
+    if docx_path and os.path.exists(docx_path):
+        try:
+            with open(docx_path, 'rb') as f:
+                part_file = MIMEBase('application', 'vnd.openxmlformats-officedocument.wordprocessingml.document')
+                part_file.set_payload(f.read())
+            encoders.encode_base64(part_file)
+            filename = os.path.basename(docx_path)
+            part_file.add_header('Content-Disposition', f'attachment; filename="{filename}"')
+            msg.attach(part_file)
+            print(f"[*] Đã đính kèm tệp báo cáo hợp nhất: {filename}")
+        except Exception as e:
+            print(f"[!] Lỗi khi đính kèm file: {e}")
+
+    try:
+        print(f"[*] Đang gửi email hợp nhất tới {recipient}...")
+        with smtplib.SMTP(smtp_server, smtp_port, timeout=25) as server:
+            server.ehlo()
+            server.starttls()
+            server.ehlo()
+            server.login(sender, app_pwd)
+            server.send_message(msg)
+        print(f"[✓] GỬI EMAIL BÁO CÁO HỢP NHẤT THÀNH CÔNG đến: {recipient}")
+        return True
+    except Exception as e:
+        print(f"[!] Lỗi gửi email: {e}")
+        return False
+
+def main():
+    parser = argparse.ArgumentParser(description="Unified Daily Digest: CafeF & Báo Đầu Tư")
+    parser.add_argument('--hours', type=int, default=24, help="Khoảng thời gian (mặc định: 24h)")
+    parser.add_argument('--output-dir', type=str, default="./reports", help="Thư mục xuất báo cáo")
+    parser.add_argument('--send-email', action='store_true', default=False, help="Gửi email báo cáo hợp nhất")
+    args = parser.parse_args()
+
+    articles, cafef_cnt, baodautu_cnt = crawl_and_combine_all(hours=args.hours)
+    if articles:
+        md_file, json_file, docx_file = export_reports(articles, cafef_cnt, baodautu_cnt, args.output_dir)
+        print(f"\n[✓] Thành công! Đã tạo Báo cáo Hợp nhất:")
+        print(f"    - Word (.docx): {os.path.abspath(docx_file) if docx_file else 'N/A'}")
+        print(f"    - Markdown:     {os.path.abspath(md_file)}")
+        print(f"    - JSON:         {os.path.abspath(json_file)}")
+        if args.send_email:
+            send_combined_email(articles, cafef_cnt, baodautu_cnt, docx_path=docx_file)
+    else:
+        print("\n[!] Không tìm thấy bài viết nào.")
+
+if __name__ == '__main__':
+    main()

@@ -81,7 +81,7 @@ def load_email_config(config_path=None):
         print(f"[!] Lỗi khi đọc file cấu hình email: {e}")
         return None
 
-def build_html_email(articles, date_str):
+def build_html_email(articles, date_str, source_name="CafeF", source_domain="cafef.vn", source_url="https://cafef.vn"):
     """Xây dựng nội dung HTML email chuẩn font Times New Roman, cỡ chữ tối thiểu 12"""
     # Lọc bỏ Sống và Lifestyle
     filtered_articles = [a for a in articles if not is_excluded_article(a)]
@@ -164,16 +164,16 @@ def build_html_email(articles, date_str):
     <head>
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>CafeF Digest 24h</title>
+        <title>{source_name} Digest 24h</title>
     </head>
     <body style="font-family:'Times New Roman', Times, serif; background-color:#f4f7f9; margin:0; padding:16px; color:#1a202c; font-size:15px;">
         <table align="center" border="0" cellpadding="0" cellspacing="0" width="100%" style="max-width:750px; background-color:#ffffff; border-radius:8px; overflow:hidden; box-shadow:0 4px 12px rgba(0,0,0,0.08);">
             <!-- HEADER -->
             <tr>
                 <td style="background:linear-gradient(135deg, #0f4c81 0%, #1e6091 100%); padding:28px 24px; text-align:center; color:#ffffff;">
-                    <h1 style="margin:0 0 8px 0; font-family:'Times New Roman', Times, serif; font-size:24px; font-weight:bold; letter-spacing:0.5px;">📰 BẢN TIN CAFEF 24 GIỜ QUA</h1>
+                    <h1 style="margin:0 0 8px 0; font-family:'Times New Roman', Times, serif; font-size:24px; font-weight:bold; letter-spacing:0.5px;">📰 BẢN TIN {source_name.upper()} 24 GIỜ QUA</h1>
                     <p style="margin:0; font-family:'Times New Roman', Times, serif; font-size:15px; opacity:0.95;">
-                        Ngày {date_str} • Tổng cộng <strong>{total_articles} bài viết chuyên sâu</strong> từ CafeF.vn (Đã lọc bỏ Sống & Lifestyle)
+                        Ngày {date_str} • Tổng cộng <strong>{total_articles} bài viết chuyên sâu</strong> từ {source_domain}
                     </p>
                 </td>
             </tr>
@@ -202,7 +202,7 @@ def build_html_email(articles, date_str):
             <!-- FOOTER -->
             <tr>
                 <td style="background-color:#f8fafc; padding:18px 24px; text-align:center; border-top:1px solid #e2e8f0; font-family:'Times New Roman', Times, serif; font-size:14px; color:#718096;">
-                    Báo cáo được tổng hợp và tự động gửi bởi <strong>Antigravity AI Assistant</strong> • Nguồn tin: <a href="https://cafef.vn" target="_blank" style="color:#4a5568; text-decoration:none;">cafef.vn</a>
+                    Báo cáo được tổng hợp và tự động gửi bởi <strong>Antigravity AI Assistant</strong> • Nguồn tin: <a href="{source_url}" target="_blank" style="color:#4a5568; text-decoration:none;">{source_domain}</a>
                 </td>
             </tr>
         </table>
@@ -237,13 +237,24 @@ def send_digest_email(articles, docx_path=None, config_path=None):
     now = datetime.now(VN_TZ)
     date_str = now.strftime('%d/%m/%Y')
 
+    # Nhận diện nguồn báo (Báo Đầu Tư hoặc CafeF)
+    is_baodautu = False
+    if docx_path and 'baodautu' in os.path.basename(docx_path).lower():
+        is_baodautu = True
+    elif articles and any('baodautu.vn' in (a.get('url') or '') for a in articles[:5]):
+        is_baodautu = True
+
+    source_name = "Báo Đầu Tư" if is_baodautu else "CafeF"
+    source_domain = "baodautu.vn" if is_baodautu else "cafef.vn"
+    source_url = "https://baodautu.vn" if is_baodautu else "https://cafef.vn"
+
     msg = MIMEMultipart('mixed')
-    msg['Subject'] = f"📰 [CafeF Digest] Điểm tin Kinh tế & Thị trường 24h - {date_str}"
-    msg['From'] = f"CafeF Daily Digest <{sender}>"
+    msg['Subject'] = f"📰 [{source_name} Digest] Điểm tin Kinh tế & Đầu tư 24h - {date_str}"
+    msg['From'] = f"{source_name} Daily Digest <{sender}>"
     msg['To'] = recipient
 
     # Tạo phần nội dung HTML
-    html_content = build_html_email(articles, date_str)
+    html_content = build_html_email(articles, date_str, source_name=source_name, source_domain=source_domain, source_url=source_url)
     part_html = MIMEText(html_content, 'html', 'utf-8')
     msg.attach(part_html)
 
