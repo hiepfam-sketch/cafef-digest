@@ -1,4 +1,4 @@
-name: CafeF Daily News Digest
+name: Daily Financial & Investment News Digest (CafeF & Bao Dau Tu)
 
 on:
   schedule:
@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout mã nguồn
+      - name: Kiểm tra mã nguồn (Checkout)
         uses: actions/checkout@v4
 
       - name: Cài đặt Python 3.11
@@ -25,10 +25,10 @@ jobs:
           pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Cào tin CafeF 24h & Gửi Email
+      - name: Thu thập hợp nhất CafeF & Báo Đầu Tư và Gửi 1 Email Báo Cáo Duy Nhất
         env:
           GMAIL_USER: ${{ secrets.GMAIL_USER }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           RECIPIENT_EMAIL: ${{ secrets.RECIPIENT_EMAIL }}
         run: |
-          python cafef_crawler.py --hours 24 --output-dir ./reports --send-email
+          python combined_crawler.py --hours 24 --output-dir ./reports --send-email
