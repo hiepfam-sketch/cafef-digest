@@ -104,16 +104,16 @@ def build_html_email(articles, date_str, source_name="CafeF", source_domain="caf
         </span>
         """
 
-    # Danh sách tin nổi bật theo từng chuyên mục (10 - 15 tin nổi bật mỗi mục)
+    # Danh sách tin nổi bật theo từng chuyên mục (5 - 10 tin nổi bật mỗi mục)
     sections_html = ""
     for cat, items in sorted_cats:
         icon = CATEGORY_ICONS.get(cat.lower(), "📌")
         
-        # Tuyển chọn 10 - 15 bài tiêu biểu nhất có tóm tắt
+        # Tuyển chọn 5 - 10 bài tiêu biểu nhất có tóm tắt
         valid = [i for i in items if i.get('summary') and len(i.get('summary', '')) > 20]
         if not valid:
             valid = items
-        limit = min(15, len(valid))
+        limit = min(10, len(valid))
         featured = valid[:limit]
 
         items_html = ""

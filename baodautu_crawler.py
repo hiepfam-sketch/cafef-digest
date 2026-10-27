@@ -182,12 +182,12 @@ def group_by_category(articles):
     return groups
 
 def get_category_synthesis(cat_name, items):
-    """Tuyển chọn 10 - 15 tin nổi bật của từng chuyên mục"""
+    """Tuyển chọn 5 - 10 tin nổi bật của từng chuyên mục"""
     valid_items = [i for i in items if i.get('summary') and len(i.get('summary', '')) > 20]
     if not valid_items:
         valid_items = items
     
-    limit = min(15, len(valid_items))
+    limit = min(10, len(valid_items))
     featured = valid_items[:limit]
 
     overview = f"Chuyên mục ghi nhận {len(items)} bài viết. Cập nhật các thông tin chính sách đầu tư, chuyển động kinh doanh và dự án trọng điểm được phản ánh trên Báo Đầu Tư."
@@ -333,11 +333,11 @@ def export_docx_report(articles, output_dir):
 
     doc.add_paragraph().paragraph_format.space_after = Pt(10)
 
-    # II. ĐIỂM TIN TIÊU BIỂU 10 - 15 TIN
+    # II. ĐIỂM TIN TIÊU BIỂU 5 - 10 TIN
     h2 = doc.add_heading(level=1)
     h2.paragraph_format.space_before = Pt(16)
     h2.paragraph_format.space_after = Pt(8)
-    r2 = h2.add_run("II. ĐIỂM TIN TIÊU BIỂU THEO TỪNG CHUYÊN MỤC (10 - 15 TIN NỔI BẬT)")
+    r2 = h2.add_run("II. ĐIỂM TIN TIÊU BIỂU THEO TỪNG CHUYÊN MỤC (5 - 10 TIN NỔI BẬT)")
     r2.font.name = "Times New Roman"
     r2.font.size = Pt(15)
     r2.font.bold = True
@@ -345,7 +345,7 @@ def export_docx_report(articles, output_dir):
 
     desc_p = doc.add_paragraph()
     desc_p.paragraph_format.space_after = Pt(10)
-    desc_run = desc_p.add_run("Phần này tuyển chọn 10–15 bài viết quan trọng nhất trong 24 giờ qua của từng chuyên mục trên Báo Đầu Tư:")
+    desc_run = desc_p.add_run("Phần này tuyển chọn 5–10 bài viết quan trọng nhất trong 24 giờ qua của từng chuyên mục trên Báo Đầu Tư:")
     desc_run.font.name = "Times New Roman"
     desc_run.font.italic = True
     desc_run.font.size = Pt(12)
@@ -496,7 +496,7 @@ def export_reports(articles, output_dir):
             f.write(f"| {i} | **{cat}** | {len(items)} bài |\n")
         f.write("\n---\n\n")
 
-        f.write("## 🌟 II. Điểm Tin Tiêu Biểu Theo Từng Chuyên Mục (10 - 15 Tin Nổi Bật)\n\n")
+        f.write("## 🌟 II. Điểm Tin Tiêu Biểu Theo Từng Chuyên Mục (5 - 10 Tin Nổi Bật)\n\n")
         for cat, items in sorted_cats:
             synth = get_category_synthesis(cat, items)
             f.write(f"### 📌 {cat} ({len(items)} bài)\n\n")
