@@ -223,10 +223,24 @@ def send_digest_email(articles, docx_path=None, config_path=None):
         return False
 
     sender = config.get("sender_email")
-    recipient = config.get("recipient_email")
+    raw_recipient = config.get("recipient_email")
     app_pwd = config.get("app_password", "").strip()
     smtp_server = config.get("smtp_server", "smtp.gmail.com")
     smtp_port = config.get("smtp_port", 587)
+
+    # Xử lý danh sách nhiều email nhận (hỗ trợ phân tách bằng dấu phẩy, chấm phẩy hoặc mảng list)
+    if isinstance(raw_recipient, list):
+        recipient_list = [str(r).strip() for r in raw_recipient if str(r).strip()]
+    elif isinstance(raw_recipient, str):
+        recipient_list = [r.strip() for r in re.split(r'[,;\n\r]+', raw_recipient) if r.strip()]
+    else:
+        recipient_list = [str(raw_recipient).strip()] if raw_recipient else []
+
+    if not recipient_list:
+        print("[!] Không tìm thấy địa chỉ email người nhận (recipient_email).")
+        return False
+
+    recipient_str = ", ".join(recipient_list)
 
     if not app_pwd:
         print("\n" + "="*60)
@@ -251,7 +265,7 @@ def send_digest_email(articles, docx_path=None, config_path=None):
     msg = MIMEMultipart('mixed')
     msg['Subject'] = f"📰 [{source_name} Digest] Điểm tin Kinh tế & Đầu tư 24h - {date_str}"
     msg['From'] = f"{source_name} Daily Digest <{sender}>"
-    msg['To'] = recipient
+    msg['To'] = recipient_str
 
     # Tạo phần nội dung HTML
     html_content = build_html_email(articles, date_str, source_name=source_name, source_domain=source_domain, source_url=source_url)
@@ -280,8 +294,8 @@ def send_digest_email(articles, docx_path=None, config_path=None):
             server.starttls()
             server.ehlo()
             server.login(sender, app_pwd)
-            server.send_message(msg)
-        print(f"[✓] GỬI EMAIL THÀNH CÔNG đến: {recipient}")
+            server.send_message(msg, to_addrs=recipient_list)
+        print(f"[✓] GỬI EMAIL THÀNH CÔNG đến ({len(recipient_list)} người nhận): {recipient_str}")
         return True
     except smtplib.SMTPAuthenticationError:
         print(f"[!] LỖI XÁC THỰC: Mật khẩu ứng dụng Gmail (app_password) không chính xác.")

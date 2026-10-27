@@ -673,10 +673,24 @@ def send_combined_email(articles, cafef_count, baodautu_count, docx_path=None):
         return False
 
     sender = config.get("sender_email")
-    recipient = config.get("recipient_email")
+    raw_recipient = config.get("recipient_email")
     app_pwd = config.get("app_password", "").strip()
     smtp_server = config.get("smtp_server", "smtp.gmail.com")
     smtp_port = config.get("smtp_port", 587)
+
+    # Xử lý danh sách nhiều email nhận (phân cách bằng dấu phẩy, chấm phẩy hoặc mảng list)
+    if isinstance(raw_recipient, list):
+        recipient_list = [str(r).strip() for r in raw_recipient if str(r).strip()]
+    elif isinstance(raw_recipient, str):
+        recipient_list = [r.strip() for r in re.split(r'[,;\n\r]+', raw_recipient) if r.strip()]
+    else:
+        recipient_list = [str(raw_recipient).strip()] if raw_recipient else []
+
+    if not recipient_list:
+        print("[!] Không tìm thấy địa chỉ email người nhận (recipient_email).")
+        return False
+
+    recipient_str = ", ".join(recipient_list)
 
     if not app_pwd:
         print("[!] Chưa có App Password để gửi mail.")
@@ -688,7 +702,7 @@ def send_combined_email(articles, cafef_count, baodautu_count, docx_path=None):
     msg = MIMEMultipart('mixed')
     msg['Subject'] = f"📰 [Daily Digest] Tổng hợp Tin tức Kinh tế & Đầu tư 24h (CafeF & Báo Đầu Tư) - {date_str}"
     msg['From'] = f"Kinh tế & Đầu tư 24h <{sender}>"
-    msg['To'] = recipient
+    msg['To'] = recipient_str
 
     # HTML body
     html_content = build_combined_html_email(articles, cafef_count, baodautu_count, date_str)
@@ -710,14 +724,14 @@ def send_combined_email(articles, cafef_count, baodautu_count, docx_path=None):
             print(f"[!] Lỗi khi đính kèm file: {e}")
 
     try:
-        print(f"[*] Đang gửi email hợp nhất tới {recipient}...")
+        print(f"[*] Đang gửi email hợp nhất tới ({len(recipient_list)} người nhận): {recipient_str}...")
         with smtplib.SMTP(smtp_server, smtp_port, timeout=25) as server:
             server.ehlo()
             server.starttls()
             server.ehlo()
             server.login(sender, app_pwd)
-            server.send_message(msg)
-        print(f"[✓] GỬI EMAIL BÁO CÁO HỢP NHẤT THÀNH CÔNG đến: {recipient}")
+            server.send_message(msg, to_addrs=recipient_list)
+        print(f"[✓] GỬI EMAIL BÁO CÁO HỢP NHẤT THÀNH CÔNG đến ({len(recipient_list)} người nhận): {recipient_str}")
         return True
     except Exception as e:
         print(f"[!] Lỗi gửi email: {e}")
