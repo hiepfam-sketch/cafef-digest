@@ -9,6 +9,7 @@ Thiết lập chuẩn: Font Times New Roman, cỡ chữ tối thiểu 12, loại
 
 import os
 import sys
+import re
 import json
 import smtplib
 from email.mime.multipart import MIMEMultipart
@@ -59,7 +60,27 @@ def load_email_config(config_path=None):
     """Đọc cấu hình email từ biến môi trường (ưu tiên khi chạy GitHub Actions) hoặc từ file json"""
     env_sender = os.environ.get("GMAIL_USER") or os.environ.get("SENDER_EMAIL")
     env_app_pwd = os.environ.get("GMAIL_APP_PASSWORD") or os.environ.get("APP_PASSWORD")
-    env_recipient = os.environ.get("RECIPIENT_EMAIL") or env_sender
+    raw_recipient = os.environ.get("RECIPIENT_EMAIL") or ""
+
+    # Tách danh sách email từ chuỗi (hỗ trợ dấu phẩy, chấm phẩy, xuống dòng)
+    recipient_candidates = [r.strip() for r in re.split(r'[,;\n\r]+', raw_recipient) if r.strip()]
+
+    # Nếu chưa có người nhận nào hoặc chỉ có người nhận phụ mà chưa có sender, tự động gộp sender
+    if not recipient_candidates and env_sender:
+        recipient_candidates = [env_sender]
+    elif env_sender and all(r.lower() == "tnghia2018@gmail.com" for r in recipient_candidates):
+        if env_sender not in recipient_candidates:
+            recipient_candidates.insert(0, env_sender)
+
+    # Loại bỏ trùng lặp giữ nguyên thứ tự
+    seen = set()
+    deduped = []
+    for r in recipient_candidates:
+        if r.lower() not in seen:
+            seen.add(r.lower())
+            deduped.append(r)
+
+    env_recipient = ", ".join(deduped) if deduped else (env_sender or "")
 
     if env_sender and env_app_pwd:
         return {
@@ -235,6 +256,15 @@ def send_digest_email(articles, docx_path=None, config_path=None):
         recipient_list = [r.strip() for r in re.split(r'[,;\n\r]+', raw_recipient) if r.strip()]
     else:
         recipient_list = [str(raw_recipient).strip()] if raw_recipient else []
+
+    # Loại bỏ trùng lặp và giữ nguyên thứ tự
+    seen = set()
+    deduped = []
+    for r in recipient_list:
+        if r.lower() not in seen:
+            seen.add(r.lower())
+            deduped.append(r)
+    recipient_list = deduped
 
     if not recipient_list:
         print("[!] Không tìm thấy địa chỉ email người nhận (recipient_email).")

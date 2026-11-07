@@ -686,6 +686,15 @@ def send_combined_email(articles, cafef_count, baodautu_count, docx_path=None):
     else:
         recipient_list = [str(raw_recipient).strip()] if raw_recipient else []
 
+    # Loại bỏ trùng lặp và giữ nguyên thứ tự
+    seen = set()
+    deduped = []
+    for r in recipient_list:
+        if r.lower() not in seen:
+            seen.add(r.lower())
+            deduped.append(r)
+    recipient_list = deduped
+
     if not recipient_list:
         print("[!] Không tìm thấy địa chỉ email người nhận (recipient_email).")
         return False
