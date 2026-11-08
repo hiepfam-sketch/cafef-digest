@@ -1,0 +1,1769 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+HTML Dashboard Generator for Financial News Digest (CafeF & Báo Đầu Tư)
+Tạo dashboard HTML tương tác, hiện đại, hỗ trợ:
+- Chế độ Sáng / Tối (Light / Dark mode)
+- Chuyển đổi linh hoạt Font Chữ (Hiện đại Sans-serif / Times New Roman chuẩn tài chính)
+- Tìm kiếm tức thì thời gian thực (Live Search & Highlight)
+- Bộ lọc đa chiều: Theo Nguồn (CafeF / Báo Đầu Tư), theo 7 Trụ cột, theo Tin tiêu biểu (5-10 tin/mục)
+- Chuyển đổi định dạng xem: Dạng Thẻ (Grid) / Dạng Danh sách gọn (List)
+- Biểu đồ phân tích SVG thuần không phụ thuộc thư viện mạng
+- 100% Offline & Tương thích hoàn hảo mọi thiết bị
+"""
+
+import os
+import sys
+import json
+import html
+from datetime import datetime, timezone, timedelta
+
+VN_TZ = timezone(timedelta(hours=7))
+
+STANDARDIZED_CATEGORIES = {
+    "Thị trường Chứng khoán & Tài chính - Ngân hàng": {
+        "icon": "📈",
+        "keywords": ["chứng khoán", "ngân hàng", "tài chính", "bảo hiểm", "cổ tức", "lãi suất", "tín dụng"],
+        "overview": "Tổng hợp diễn biến phân hóa dòng tiền trên thị trường chứng khoán, thanh khoản và lãi suất huy động hệ thống ngân hàng, chính sách tín dụng và kết quả kinh doanh quý."
+    },
+    "Kinh tế Vĩ mô, Đầu tư & Chính sách": {
+        "icon": "🏛️",
+        "keywords": ["vĩ mô", "đầu tư", "toàn cảnh", "thời sự", "pháp luật", "bền vững", "chính sách", "quốc hội", "fdi", "giải ngân", "cao tốc", "hạ tầng"],
+        "overview": "Điểm tin các quyết sách điều hành vĩ mô từ Chính phủ và Quốc hội, tiến độ giải ngân vốn đầu tư công các đại dự án giao thông, thu hút dòng vốn FDI và cam kết hợp tác quốc tế."
+    },
+    "Bất động sản & Hạ tầng đô thị": {
+        "icon": "🏙️",
+        "keywords": ["địa ốc", "bất động sản", "nhà ở", "đất đai", "quy hoạch", "đô thị", "chung cư", "khu công nghiệp"],
+        "overview": "Cập nhật tiến trình hoàn thiện khung khổ pháp lý đất đai - nhà ở, quy hoạch phân khu các địa phương, nguồn cung nhà ở xã hội và bất động sản khu công nghiệp."
+    },
+    "Doanh nghiệp & Doanh nhân": {
+        "icon": "🏢",
+        "keywords": ["doanh nghiệp", "kinh doanh", "doanh nhân", "sức khỏe doanh nghiệp", "thương trường", "sản xuất"],
+        "overview": "Ghi nhận chiến lược mở rộng thị trường, chuyển đổi mô hình kinh doanh, thương vụ đầu tư mới và nỗ lực nâng cao năng lực cạnh tranh của các tập đoàn, doanh nghiệp."
+    },
+    "Kinh tế số & Đổi mới sáng tạo": {
+        "icon": "📱",
+        "keywords": ["kinh tế số", "công nghệ", "số hóa", "bán dẫn", "ai", "dữ liệu", "an ninh mạng", "khoa học"],
+        "overview": "Tập trung vào cuộc đua trí tuệ nhân tạo (AI), ngành công nghiệp vi mạch bán dẫn, chuyển đổi số quy trình quản trị và các tiêu chuẩn bảo mật dữ liệu số."
+    },
+    "Kinh tế & Tài chính Quốc tế": {
+        "icon": "🌐",
+        "keywords": ["quốc tế", "thế giới", "toàn cầu", "mỹ", "châu á", "châu âu", "trung quốc", "fed"],
+        "overview": "Bao quát các xu hướng địa chính trị, chính sách tiền tệ của các ngân hàng trung ương lớn, biến động giá hàng hóa năng lượng và chuỗi cung ứng toàn cầu."
+    },
+    "Thị trường Hàng hóa & Tiêu dùng": {
+        "icon": "🛍️",
+        "keywords": ["thị trường", "tiêu dùng", "hàng hóa", "giá cả", "ô tô", "xe máy", "bán lẻ"],
+        "overview": "Diễn biến giá cả các mặt hàng thiết yếu, xu hướng tiêu dùng thông minh và thị trường bán lẻ, phương tiện giao thông trong nước."
+    }
+}
+
+def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, generated_time=None, default_font="times"):
+    """
+    Sinh mã HTML hoàn chỉnh cho Dashboard tài chính tổng hợp.
+    100% self-contained, không phụ thuộc internet/CDN, tối ưu mọi thiết bị.
+    """
+    now = generated_time or datetime.now(VN_TZ)
+    total_articles = len(articles)
+    
+    if cafef_count is None:
+        cafef_count = sum(1 for a in articles if a.get('source') == 'CafeF')
+    if baodautu_count is None:
+        baodautu_count = sum(1 for a in articles if a.get('source') == 'Báo Đầu Tư')
+        
+    date_display = now.strftime('%d/%m/%Y')
+    datetime_display = now.strftime('%H:%M:%S • %d/%m/%Y')
+
+    # Nhóm bài viết theo 7 trụ cột
+    grouped = {cat: [] for cat in STANDARDIZED_CATEGORIES}
+    for a in articles:
+        cat = a.get('std_category') or "Kinh tế Vĩ mô, Đầu tư & Chính sách"
+        grouped.setdefault(cat, []).append(a)
+
+    # Đếm số tin nổi bật (tối đa 10 tin/mục)
+    total_featured = 0
+    cat_stats = []
+    for cat, items in grouped.items():
+        c_count = sum(1 for x in items if x.get('source') == 'CafeF')
+        b_count = sum(1 for x in items if x.get('source') == 'Báo Đầu Tư')
+        valid_items = [i for i in items if i.get('summary') and len(i.get('summary', '')) > 20]
+        if not valid_items:
+            valid_items = items
+        limit = min(10, len(valid_items))
+        total_featured += limit
+        cat_stats.append({
+            'name': cat,
+            'icon': STANDARDIZED_CATEGORIES.get(cat, {}).get('icon', '📌'),
+            'total': len(items),
+            'cafef': c_count,
+            'baodautu': b_count,
+            'featured_limit': limit
+        })
+
+    # Lĩnh vực sôi động nhất
+    top_cat = max(cat_stats, key=lambda x: x['total']) if cat_stats else None
+    top_cat_name = top_cat['name'] if top_cat and top_cat['total'] > 0 else "N/A"
+    top_cat_count = top_cat['total'] if top_cat else 0
+
+    # Xây dựng các thanh biểu đồ SVG phân bố
+    chart_bars_html = ""
+    max_cat_count = max([s['total'] for s in cat_stats] + [1])
+    for s in cat_stats:
+        if s['total'] == 0:
+            continue
+        c_pct = (s['cafef'] / s['total']) * 100 if s['total'] > 0 else 0
+        b_pct = (s['baodautu'] / s['total']) * 100 if s['total'] > 0 else 0
+        bar_width_pct = max(8.0, (s['total'] / max_cat_count) * 100)
+
+        chart_bars_html += f"""
+        <div class="chart-row">
+            <div class="chart-label">
+                <span class="chart-icon">{s['icon']}</span>
+                <span class="chart-title" title="{html.escape(s['name'])}">{html.escape(s['name'])}</span>
+            </div>
+            <div class="chart-bar-container">
+                <div class="chart-bar-outer" style="width: {bar_width_pct:.1f}%;">
+                    <div class="chart-bar-segment cafef" style="width: {c_pct:.1f}%;" title="CafeF: {s['cafef']} bài ({c_pct:.1f}%)"></div>
+                    <div class="chart-bar-segment baodautu" style="width: {b_pct:.1f}%;" title="Báo Đầu Tư: {s['baodautu']} bài ({b_pct:.1f}%)"></div>
+                </div>
+                <div class="chart-values">
+                    <span class="val-total"><strong>{s['total']}</strong> bài</span>
+                    <span class="val-split">(<span class="text-cafef">{s['cafef']}</span> / <span class="text-baodautu">{s['baodautu']}</span>)</span>
+                </div>
+            </div>
+        </div>
+        """
+
+    # Xây dựng HTML từng phân mục và bài viết
+    sections_html = ""
+    for cat, items in grouped.items():
+        if not items:
+            continue
+        info = STANDARDIZED_CATEGORIES.get(cat, {"icon": "📌", "overview": ""})
+        icon = info.get("icon", "📌")
+        overview = info.get("overview", "")
+
+        c_count = sum(1 for x in items if x.get('source') == 'CafeF')
+        b_count = sum(1 for x in items if x.get('source') == 'Báo Đầu Tư')
+
+        # Xác định 5-10 tin tiêu biểu
+        valid_items = [i for i in items if i.get('summary') and len(i.get('summary', '')) > 20]
+        if not valid_items:
+            valid_items = items
+        featured_limit = min(10, len(valid_items))
+        featured_ids = {id(i) for i in valid_items[:featured_limit]}
+
+        cards_html = ""
+        for idx, item in enumerate(items, 1):
+            is_feat = id(item) in featured_ids
+            src = item.get('source', 'Tin tức')
+            src_class = "cafef" if src == "CafeF" else "baodautu"
+            src_badge_text = "CafeF" if src == "CafeF" else "Báo Đầu Tư"
+
+            pub_date_val = item.get('pub_date')
+            pub_date_str = ""
+            pub_date_iso = ""
+            if pub_date_val:
+                if isinstance(pub_date_val, datetime):
+                    pub_date_str = pub_date_val.strftime('%H:%M • %d/%m')
+                    pub_date_iso = pub_date_val.isoformat()
+                elif isinstance(pub_date_val, str):
+                    try:
+                        dt = datetime.fromisoformat(pub_date_val.replace('Z', '+00:00'))
+                        pub_date_str = dt.astimezone(VN_TZ).strftime('%H:%M • %d/%m')
+                        pub_date_iso = pub_date_val
+                    except Exception:
+                        pub_date_str = pub_date_val[:16]
+                        pub_date_iso = pub_date_val
+
+            title_clean = html.escape(item.get('title', ''))
+            summary_clean = html.escape(item.get('summary', ''))
+            url_clean = html.escape(item.get('url', '#'))
+            cat_clean = html.escape(cat)
+
+            featured_badge = '<span class="badge-featured" title="Tin tiêu biểu được chọn lọc">⭐ Tiêu biểu</span>' if is_feat else ''
+
+            cards_html += f"""
+            <article class="news-card {'is-featured' if is_feat else 'is-regular'}" 
+                     data-source="{src}" 
+                     data-category="{cat_clean}" 
+                     data-featured="{'true' if is_feat else 'false'}"
+                     data-title="{title_clean.lower()}"
+                     data-summary="{summary_clean.lower()}">
+                <div class="card-header">
+                    <div class="card-badges">
+                        <span class="badge-source {src_class}">{src_badge_text}</span>
+                        {featured_badge}
+                    </div>
+                    {f'<span class="badge-time" title="{pub_date_iso}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg> {pub_date_str}</span>' if pub_date_str else ''}
+                </div>
+                <h3 class="card-title">
+                    <a href="{url_clean}" target="_blank" rel="noopener noreferrer">
+                        {title_clean}
+                    </a>
+                </h3>
+                {f'<p class="card-summary">{summary_clean}</p>' if summary_clean else ''}
+                <div class="card-footer">
+                    <span class="card-category-tag">{icon} {cat_clean}</span>
+                    <button class="btn-copy-link" data-url="{url_clean}" onclick="copyArticleLink(this)" title="Sao chép liên kết">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+                        <span>Copy</span>
+                    </button>
+                </div>
+            </article>
+            """
+
+        cat_id = f"sec-{abs(hash(cat)) % 100000}"
+        remaining_count = max(0, len(items) - featured_limit)
+
+        sections_html += f"""
+        <section class="category-section" id="{cat_id}" data-category="{html.escape(cat)}">
+            <div class="section-header">
+                <div class="section-title-wrap">
+                    <span class="section-icon">{icon}</span>
+                    <h2 class="section-title">{html.escape(cat)}</h2>
+                    <span class="section-count-badge" title="Tổng số tin trong mục">{len(items)} bài</span>
+                </div>
+                <div class="section-sources-pill">
+                    <span class="pill-cafef">CafeF: <strong>{c_count}</strong></span>
+                    <span class="pill-divider">|</span>
+                    <span class="pill-bdt">Báo Đầu Tư: <strong>{b_count}</strong></span>
+                </div>
+            </div>
+
+            {f'<div class="section-overview"><span class="overview-bulb">💡</span><strong>Tóm lược xu hướng:</strong> <em>{html.escape(overview)}</em></div>' if overview else ''}
+
+            <div class="news-grid">
+                {cards_html}
+            </div>
+
+            {f'''
+            <div class="section-expand-bar" data-for-cat="{html.escape(cat)}">
+                <button class="btn-expand-section" onclick="showAllInCategory('{html.escape(cat)}', this)">
+                    📂 Xem thêm {remaining_count} bài viết khác trong mục này &darr;
+                </button>
+            </div>
+            ''' if remaining_count > 0 else ''}
+        </section>
+        """
+
+    # Category pills for filter toolbar
+    cat_filter_pills = f"""
+    <button class="filter-pill active" data-cat="all">
+        Tất cả <span class="pill-cnt">{total_articles}</span>
+    </button>
+    """
+    for s in cat_stats:
+        if s['total'] == 0:
+            continue
+        cat_filter_pills += f"""
+        <button class="filter-pill" data-cat="{html.escape(s['name'])}">
+            {s['icon']} {html.escape(s['name'])} <span class="pill-cnt">{s['total']}</span>
+        </button>
+        """
+
+    is_times_default = (default_font == "times")
+    body_font_class = "font-times" if is_times_default else "font-sans"
+
+    # HTML Template
+    full_html = f"""<!DOCTYPE html>
+<html lang="vi" data-theme="light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dashboard Bản Tin Kinh Tế & Đầu Tư 24H | CafeF & Báo Đầu Tư</title>
+    <style>
+        /* CSS RESET & VARIABLES */
+        *, *::before, *::after {{
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }}
+
+        :root {{
+            --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            --font-times: "Times New Roman", Times, Georgia, serif;
+            
+            --bg-page: #f8fafc;
+            --bg-surface: #ffffff;
+            --bg-surface-elevated: #f1f5f9;
+            --bg-surface-alt: #f8fafc;
+            --text-primary: #0f172a;
+            --text-secondary: #475569;
+            --text-muted: #64748b;
+            --border-subtle: #e2e8f0;
+            --border-strong: #cbd5e1;
+            
+            --brand-primary: #0f4c81;
+            --brand-primary-light: #e0f2fe;
+            --brand-primary-hover: #0a365c;
+            
+            --cafef-blue: #0284c7;
+            --cafef-bg: #e0f2fe;
+            --cafef-text: #0369a1;
+            
+            --baodautu-red: #dc2626;
+            --baodautu-bg: #fee2e2;
+            --baodautu-text: #b91c1c;
+
+            --gold-accent: #d97706;
+            --gold-bg: #fef3c7;
+            --gold-text: #92400e;
+
+            --shadow-sm: 0 1px 3px 0 rgb(0 0 0 / 0.06), 0 1px 2px -1px rgb(0 0 0 / 0.06);
+            --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.08), 0 2px 4px -2px rgb(0 0 0 / 0.06);
+            --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.08), 0 4px 6px -4px rgb(0 0 0 / 0.04);
+            
+            --radius-sm: 6px;
+            --radius-md: 10px;
+            --radius-lg: 16px;
+            --radius-full: 9999px;
+            
+            --transition-fast: 0.15s ease;
+            --transition-normal: 0.25s ease;
+        }}
+
+        [data-theme="dark"] {{
+            --bg-page: #0b1120;
+            --bg-surface: #1e293b;
+            --bg-surface-elevated: #334155;
+            --bg-surface-alt: #172033;
+            --text-primary: #f8fafc;
+            --text-secondary: #cbd5e1;
+            --text-muted: #94a3b8;
+            --border-subtle: #334155;
+            --border-strong: #475569;
+            
+            --brand-primary: #38bdf8;
+            --brand-primary-light: #0369a1;
+            --brand-primary-hover: #7dd3fc;
+            
+            --cafef-blue: #38bdf8;
+            --cafef-bg: rgba(56, 189, 248, 0.15);
+            --cafef-text: #7dd3fc;
+            
+            --baodautu-red: #f87171;
+            --baodautu-bg: rgba(248, 113, 113, 0.15);
+            --baodautu-text: #fca5a5;
+
+            --gold-accent: #fbbf24;
+            --gold-bg: rgba(251, 191, 36, 0.15);
+            --gold-text: #fde68a;
+
+            --shadow-sm: 0 1px 3px 0 rgb(0 0 0 / 0.3);
+            --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.4);
+            --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.5);
+        }}
+
+        body {{
+            background-color: var(--bg-page);
+            color: var(--text-primary);
+            line-height: 1.5;
+            -webkit-font-smoothing: antialiased;
+            transition: background-color var(--transition-normal), color var(--transition-normal);
+        }}
+
+        /* FONT SELECTIONS */
+        body.font-sans {{
+            font-family: var(--font-sans);
+            font-size: 14.5px;
+        }}
+
+        body.font-times {{
+            font-family: var(--font-times);
+            font-size: 16px;
+        }}
+
+        body.font-times .card-title {{
+            font-size: 17.5px;
+            line-height: 1.35;
+        }}
+
+        body.font-times .card-summary {{
+            font-size: 15px;
+            line-height: 1.6;
+        }}
+
+        /* APP CONTAINER */
+        .app-container {{
+            max-width: 1360px;
+            margin: 0 auto;
+            padding: 24px 20px 60px;
+        }}
+
+        /* HEADER */
+        .app-header {{
+            background: linear-gradient(135deg, #0f4c81 0%, #1e3a8a 50%, #0369a1 100%);
+            border-radius: var(--radius-lg);
+            padding: 32px 36px;
+            color: #ffffff;
+            margin-bottom: 24px;
+            box-shadow: 0 12px 24px -6px rgba(15, 76, 129, 0.25);
+            position: relative;
+            overflow: hidden;
+        }}
+
+        .app-header::after {{
+            content: "";
+            position: absolute;
+            top: -50%;
+            right: -10%;
+            width: 400px;
+            height: 400px;
+            background: radial-gradient(circle, rgba(255, 255, 255, 0.1) 0%, transparent 70%);
+            border-radius: 50%;
+            pointer-events: none;
+        }}
+
+        .header-top {{
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            flex-wrap: wrap;
+            gap: 16px;
+            margin-bottom: 20px;
+        }}
+
+        .brand-block {{
+            display: flex;
+            align-items: center;
+            gap: 14px;
+        }}
+
+        .brand-logo-icon {{
+            font-size: 38px;
+            background: rgba(255, 255, 255, 0.15);
+            padding: 8px 12px;
+            border-radius: var(--radius-md);
+            backdrop-filter: blur(8px);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+        }}
+
+        .header-title-box h1 {{
+            font-size: 26px;
+            font-weight: 800;
+            letter-spacing: -0.5px;
+            line-height: 1.2;
+            margin-bottom: 4px;
+        }}
+
+        .header-title-box p {{
+            font-size: 15px;
+            color: rgba(255, 255, 255, 0.88);
+            font-weight: 400;
+        }}
+
+        .header-actions {{
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+        }}
+
+        .header-btn {{
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 8px 14px;
+            background: rgba(255, 255, 255, 0.15);
+            border: 1px solid rgba(255, 255, 255, 0.25);
+            border-radius: var(--radius-full);
+            color: #ffffff;
+            font-size: 13px;
+            font-weight: 600;
+            cursor: pointer;
+            backdrop-filter: blur(8px);
+            transition: all var(--transition-fast);
+        }}
+
+        .header-btn:hover {{
+            background: rgba(255, 255, 255, 0.25);
+            transform: translateY(-1px);
+        }}
+
+        .header-meta-bar {{
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 18px;
+            padding-top: 18px;
+            border-top: 1px solid rgba(255, 255, 255, 0.18);
+            font-size: 14px;
+            color: rgba(255, 255, 255, 0.9);
+        }}
+
+        .meta-pill {{
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }}
+
+        .meta-pill strong {{
+            color: #ffffff;
+            font-weight: 700;
+        }}
+
+        /* KPI METRICS GRID */
+        .metrics-grid {{
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+            gap: 16px;
+            margin-bottom: 24px;
+        }}
+
+        .metric-card {{
+            background-color: var(--bg-surface);
+            border: 1px solid var(--border-subtle);
+            border-radius: var(--radius-md);
+            padding: 18px 20px;
+            box-shadow: var(--shadow-sm);
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            transition: transform var(--transition-fast), box-shadow var(--transition-fast);
+        }}
+
+        .metric-card:hover {{
+            transform: translateY(-2px);
+            box-shadow: var(--shadow-md);
+        }}
+
+        .metric-header {{
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 8px;
+        }}
+
+        .metric-label {{
+            font-size: 13px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            color: var(--text-muted);
+        }}
+
+        .metric-icon {{
+            font-size: 20px;
+        }}
+
+        .metric-value {{
+            font-size: 30px;
+            font-weight: 800;
+            color: var(--text-primary);
+            line-height: 1.1;
+            margin-bottom: 4px;
+        }}
+
+        .metric-footer {{
+            font-size: 12px;
+            color: var(--text-secondary);
+        }}
+
+        /* ANALYTICS SECTION (CHART) */
+        .analytics-card {{
+            background-color: var(--bg-surface);
+            border: 1px solid var(--border-subtle);
+            border-radius: var(--radius-md);
+            padding: 22px 24px;
+            margin-bottom: 28px;
+            box-shadow: var(--shadow-sm);
+        }}
+
+        .analytics-header {{
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 18px;
+            flex-wrap: wrap;
+            gap: 12px;
+        }}
+
+        .analytics-title {{
+            font-size: 17px;
+            font-weight: 700;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            color: var(--text-primary);
+        }}
+
+        .chart-legend {{
+            display: flex;
+            align-items: center;
+            gap: 16px;
+            font-size: 13px;
+            font-weight: 600;
+        }}
+
+        .legend-item {{
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }}
+
+        .legend-dot {{
+            width: 12px;
+            height: 12px;
+            border-radius: 3px;
+        }}
+
+        .legend-dot.cafef {{ background-color: var(--cafef-blue); }}
+        .legend-dot.baodautu {{ background-color: var(--baodautu-red); }}
+
+        /* CHART ROWS */
+        .chart-rows-container {{
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }}
+
+        .chart-row {{
+            display: grid;
+            grid-template-columns: 280px 1fr;
+            align-items: center;
+            gap: 16px;
+        }}
+
+        @media (max-width: 800px) {{
+            .chart-row {{
+                grid-template-columns: 1fr;
+                gap: 6px;
+            }}
+        }}
+
+        .chart-label {{
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 14px;
+            font-weight: 600;
+            color: var(--text-secondary);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }}
+
+        .chart-icon {{
+            font-size: 16px;
+        }}
+
+        .chart-bar-container {{
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }}
+
+        .chart-bar-outer {{
+            height: 22px;
+            background-color: var(--bg-surface-elevated);
+            border-radius: var(--radius-sm);
+            overflow: hidden;
+            display: flex;
+            min-width: 40px;
+            transition: width var(--transition-normal);
+        }}
+
+        .chart-bar-segment {{
+            height: 100%;
+            transition: opacity var(--transition-fast);
+        }}
+
+        .chart-bar-segment:hover {{
+            opacity: 0.85;
+        }}
+
+        .chart-bar-segment.cafef {{
+            background-color: var(--cafef-blue);
+        }}
+
+        .chart-bar-segment.baodautu {{
+            background-color: var(--baodautu-red);
+        }}
+
+        .chart-values {{
+            font-size: 13px;
+            white-space: nowrap;
+            color: var(--text-muted);
+        }}
+
+        .chart-values .val-total {{
+            color: var(--text-primary);
+        }}
+
+        .text-cafef {{ color: var(--cafef-blue); font-weight: 600; }}
+        .text-baodautu {{ color: var(--baodautu-red); font-weight: 600; }}
+
+        /* FILTER TOOLBAR */
+        .toolbar-sticky {{
+            position: sticky;
+            top: 12px;
+            z-index: 100;
+            margin-bottom: 28px;
+            background-color: var(--bg-surface);
+            border: 1px solid var(--border-subtle);
+            border-radius: var(--radius-md);
+            padding: 16px 20px;
+            box-shadow: var(--shadow-md);
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+            backdrop-filter: blur(12px);
+        }}
+
+        .toolbar-main {{
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+            flex-wrap: wrap;
+        }}
+
+        .search-box-wrap {{
+            position: relative;
+            flex: 1;
+            min-width: 260px;
+        }}
+
+        .search-icon {{
+            position: absolute;
+            left: 14px;
+            top: 50%;
+            transform: translateY(-50%);
+            color: var(--text-muted);
+            pointer-events: none;
+        }}
+
+        .search-input {{
+            width: 100%;
+            padding: 10px 38px 10px 40px;
+            font-size: 14px;
+            font-family: inherit;
+            border: 1px solid var(--border-strong);
+            border-radius: var(--radius-full);
+            background-color: var(--bg-surface-alt);
+            color: var(--text-primary);
+            transition: all var(--transition-fast);
+        }}
+
+        .search-input:focus {{
+            outline: none;
+            border-color: var(--brand-primary);
+            box-shadow: 0 0 0 3px var(--brand-primary-light);
+            background-color: var(--bg-surface);
+        }}
+
+        .search-clear-btn {{
+            position: absolute;
+            right: 12px;
+            top: 50%;
+            transform: translateY(-50%);
+            background: none;
+            border: none;
+            color: var(--text-muted);
+            cursor: pointer;
+            font-size: 16px;
+            display: none;
+        }}
+
+        .search-clear-btn.active {{
+            display: block;
+        }}
+
+        .filter-group-source {{
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            background-color: var(--bg-surface-elevated);
+            padding: 4px;
+            border-radius: var(--radius-full);
+        }}
+
+        .source-btn {{
+            border: none;
+            background: none;
+            padding: 6px 14px;
+            border-radius: var(--radius-full);
+            font-size: 13px;
+            font-weight: 600;
+            color: var(--text-secondary);
+            cursor: pointer;
+            transition: all var(--transition-fast);
+        }}
+
+        .source-btn.active {{
+            background-color: var(--bg-surface);
+            color: var(--text-primary);
+            box-shadow: var(--shadow-sm);
+        }}
+
+        .source-btn.cafef-btn.active {{
+            color: var(--cafef-text);
+            background-color: var(--cafef-bg);
+        }}
+
+        .source-btn.bdt-btn.active {{
+            color: var(--baodautu-text);
+            background-color: var(--baodautu-bg);
+        }}
+
+        .filter-group-view {{
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }}
+
+        .view-btn {{
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 7px 12px;
+            border: 1px solid var(--border-subtle);
+            background-color: var(--bg-surface-alt);
+            border-radius: var(--radius-sm);
+            font-size: 13px;
+            font-weight: 600;
+            color: var(--text-secondary);
+            cursor: pointer;
+            transition: all var(--transition-fast);
+        }}
+
+        .view-btn.active {{
+            background-color: var(--brand-primary);
+            color: #ffffff;
+            border-color: var(--brand-primary);
+        }}
+
+        /* CATEGORY FILTER PILLS */
+        .category-pills-bar {{
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            overflow-x: auto;
+            padding-bottom: 4px;
+            scrollbar-width: thin;
+        }}
+
+        .filter-pill {{
+            white-space: nowrap;
+            border: 1px solid var(--border-subtle);
+            background-color: var(--bg-surface-alt);
+            color: var(--text-secondary);
+            padding: 5px 12px;
+            border-radius: var(--radius-full);
+            font-size: 12.5px;
+            font-weight: 600;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            transition: all var(--transition-fast);
+        }}
+
+        .filter-pill:hover {{
+            background-color: var(--bg-surface-elevated);
+            color: var(--text-primary);
+        }}
+
+        .filter-pill.active {{
+            background-color: var(--brand-primary);
+            color: #ffffff;
+            border-color: var(--brand-primary);
+        }}
+
+        .filter-pill .pill-cnt {{
+            font-size: 11px;
+            opacity: 0.85;
+            background: rgba(0,0,0,0.1);
+            padding: 1px 6px;
+            border-radius: var(--radius-full);
+        }}
+
+        .filter-pill.active .pill-cnt {{
+            background: rgba(255,255,255,0.25);
+        }}
+
+        .filter-status-info {{
+            font-size: 12.5px;
+            color: var(--text-muted);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }}
+
+        /* CATEGORY SECTIONS */
+        .category-section {{
+            margin-bottom: 40px;
+        }}
+
+        .section-header {{
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+            padding-bottom: 12px;
+            border-bottom: 2px solid var(--border-subtle);
+            margin-bottom: 16px;
+            flex-wrap: wrap;
+        }}
+
+        .section-title-wrap {{
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }}
+
+        .section-icon {{
+            font-size: 24px;
+        }}
+
+        .section-title {{
+            font-size: 20px;
+            font-weight: 800;
+            color: var(--text-primary);
+            letter-spacing: -0.3px;
+        }}
+
+        .section-count-badge {{
+            font-size: 13px;
+            font-weight: 700;
+            background-color: var(--brand-primary-light);
+            color: var(--brand-primary);
+            padding: 2px 10px;
+            border-radius: var(--radius-full);
+        }}
+
+        [data-theme="dark"] .section-count-badge {{
+            background-color: rgba(56, 189, 248, 0.2);
+            color: #7dd3fc;
+        }}
+
+        .section-sources-pill {{
+            font-size: 13px;
+            color: var(--text-muted);
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }}
+
+        .pill-cafef strong {{ color: var(--cafef-blue); }}
+        .pill-bdt strong {{ color: var(--baodautu-red); }}
+        .pill-divider {{ opacity: 0.4; }}
+
+        .section-overview {{
+            background: linear-gradient(to right, var(--bg-surface-alt), var(--bg-surface));
+            border-left: 4px solid var(--brand-primary);
+            padding: 12px 16px;
+            border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+            margin-bottom: 18px;
+            font-size: 14px;
+            color: var(--text-secondary);
+            line-height: 1.5;
+        }}
+
+        .overview-bulb {{
+            margin-right: 6px;
+        }}
+
+        /* NEWS GRID & CARDS */
+        .news-grid {{
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+            gap: 16px;
+        }}
+
+        /* LIST VIEW MODE */
+        .news-grid.list-view {{
+            grid-template-columns: 1fr;
+            gap: 10px;
+        }}
+
+        .news-card {{
+            background-color: var(--bg-surface);
+            border: 1px solid var(--border-subtle);
+            border-radius: var(--radius-md);
+            padding: 18px;
+            box-shadow: var(--shadow-sm);
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            position: relative;
+            transition: transform var(--transition-fast), box-shadow var(--transition-fast), border-color var(--transition-fast);
+        }}
+
+        .news-card:hover {{
+            transform: translateY(-2px);
+            box-shadow: var(--shadow-md);
+            border-color: var(--border-strong);
+        }}
+
+        .news-card.is-featured {{
+            border-left: 4px solid var(--gold-accent);
+        }}
+
+        .card-header {{
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            margin-bottom: 10px;
+        }}
+
+        .card-badges {{
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            flex-wrap: wrap;
+        }}
+
+        .badge-source {{
+            font-size: 11.5px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.3px;
+            padding: 2px 8px;
+            border-radius: var(--radius-sm);
+        }}
+
+        .badge-source.cafef {{
+            background-color: var(--cafef-bg);
+            color: var(--cafef-text);
+        }}
+
+        .badge-source.baodautu {{
+            background-color: var(--baodautu-bg);
+            color: var(--baodautu-text);
+        }}
+
+        .badge-featured {{
+            font-size: 11px;
+            font-weight: 700;
+            background-color: var(--gold-bg);
+            color: var(--gold-text);
+            padding: 2px 7px;
+            border-radius: var(--radius-sm);
+        }}
+
+        .badge-time {{
+            font-size: 12px;
+            color: var(--text-muted);
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+        }}
+
+        .card-title {{
+            font-size: 16px;
+            font-weight: 700;
+            line-height: 1.4;
+            margin-bottom: 10px;
+        }}
+
+        .card-title a {{
+            color: var(--text-primary);
+            text-decoration: none;
+            transition: color var(--transition-fast);
+        }}
+
+        .card-title a:hover {{
+            color: var(--brand-primary);
+            text-decoration: underline;
+        }}
+
+        .card-summary {{
+            font-size: 14px;
+            color: var(--text-secondary);
+            line-height: 1.6;
+            margin-bottom: 14px;
+            display: -webkit-box;
+            -webkit-line-clamp: 3;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+        }}
+
+        .news-grid.list-view .card-summary {{
+            -webkit-line-clamp: 2;
+        }}
+
+        .card-footer {{
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding-top: 10px;
+            border-top: 1px dashed var(--border-subtle);
+            font-size: 12px;
+            color: var(--text-muted);
+        }}
+
+        .card-category-tag {{
+            font-size: 12px;
+            color: var(--text-muted);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            max-width: 240px;
+        }}
+
+        .btn-copy-link {{
+            background: none;
+            border: 1px solid var(--border-subtle);
+            padding: 3px 8px;
+            border-radius: var(--radius-sm);
+            font-size: 11.5px;
+            color: var(--text-secondary);
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            transition: all var(--transition-fast);
+        }}
+
+        .btn-copy-link:hover {{
+            background-color: var(--bg-surface-elevated);
+            color: var(--text-primary);
+        }}
+
+        /* SECTION EXPAND BAR */
+        .section-expand-bar {{
+            margin-top: 16px;
+            text-align: center;
+        }}
+
+        .btn-expand-section {{
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 8px 18px;
+            background-color: var(--bg-surface-alt);
+            border: 1px dashed var(--border-strong);
+            border-radius: var(--radius-full);
+            color: var(--brand-primary);
+            font-size: 13.5px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all var(--transition-fast);
+        }}
+
+        .btn-expand-section:hover {{
+            background-color: var(--brand-primary-light);
+            border-color: var(--brand-primary);
+        }}
+
+        /* TOAST NOTIFICATION */
+        .toast {{
+            position: fixed;
+            bottom: 24px;
+            right: 24px;
+            background-color: #0f172a;
+            color: #ffffff;
+            padding: 10px 18px;
+            border-radius: var(--radius-md);
+            font-size: 13.5px;
+            font-weight: 600;
+            box-shadow: var(--shadow-lg);
+            z-index: 1000;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            opacity: 0;
+            transform: translateY(20px);
+            transition: all var(--transition-normal);
+            pointer-events: none;
+        }}
+
+        .toast.show {{
+            opacity: 1;
+            transform: translateY(0);
+        }}
+
+        /* FLOATING BACK TO TOP */
+        .back-to-top {{
+            position: fixed;
+            bottom: 24px;
+            left: 24px;
+            width: 44px;
+            height: 44px;
+            border-radius: 50%;
+            background-color: var(--brand-primary);
+            color: #ffffff;
+            border: none;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            box-shadow: var(--shadow-md);
+            opacity: 0;
+            transform: scale(0.8);
+            transition: all var(--transition-normal);
+            z-index: 99;
+        }}
+
+        .back-to-top.show {{
+            opacity: 1;
+            transform: scale(1);
+        }}
+
+        .back-to-top:hover {{
+            background-color: var(--brand-primary-hover);
+        }}
+
+        /* FOOTER */
+        .app-footer {{
+            margin-top: 60px;
+            padding-top: 24px;
+            border-top: 1px solid var(--border-subtle);
+            text-align: center;
+            font-size: 13.5px;
+            color: var(--text-muted);
+        }}
+
+        .app-footer a {{
+            color: var(--brand-primary);
+            text-decoration: none;
+            font-weight: 600;
+        }}
+
+        /* PRINT STYLES */
+        @media print {{
+            body {{
+                background-color: #ffffff !important;
+                color: #000000 !important;
+            }}
+            .toolbar-sticky, .header-actions, .btn-copy-link, .back-to-top, .toast, .section-expand-bar {{
+                display: none !important;
+            }}
+            .app-container {{
+                padding: 0 !important;
+                max-width: 100% !important;
+            }}
+            .app-header {{
+                background: #f1f5f9 !important;
+                color: #0f172a !important;
+                border: 1px solid #cbd5e1 !important;
+                box-shadow: none !important;
+            }}
+            .news-card {{
+                box-shadow: none !important;
+                border: 1px solid #e2e8f0 !important;
+                break-inside: avoid;
+            }}
+        }}
+
+        @media (max-width: 640px) {{
+            .app-container {{
+                padding: 16px 12px 40px;
+            }}
+            .app-header {{
+                padding: 20px 18px;
+            }}
+            .header-title-box h1 {{
+                font-size: 21px;
+            }}
+            .news-grid {{
+                grid-template-columns: 1fr;
+            }}
+        }}
+    </style>
+</head>
+<body class="{body_font_class}">
+    <div class="app-container">
+        <!-- HEADER -->
+        <header class="app-header">
+            <div class="header-top">
+                <div class="brand-block">
+                    <span class="brand-logo-icon">📰</span>
+                    <div class="header-title-box">
+                        <h1>BẢN TIN KINH TẾ & ĐẦU TƯ 24H</h1>
+                        <p>Dashboard Báo cáo Hợp nhất Đa nguồn từ CafeF & Báo Đầu Tư</p>
+                    </div>
+                </div>
+                <div class="header-actions">
+                    <button class="header-btn" onclick="toggleFont()" id="fontToggleBtn" title="Chuyển đổi Font chữ Times New Roman / Sans-serif">
+                        <span id="fontIcon">🔤</span> <span id="fontText">Font: Times New Roman</span>
+                    </button>
+                    <button class="header-btn" onclick="toggleTheme()" id="themeBtn" title="Chuyển chế độ Sáng / Tối">
+                        <span id="themeIcon">🌙</span> <span id="themeText">Chế độ tối</span>
+                    </button>
+                    <button class="header-btn" onclick="window.print()" title="In hoặc lưu dạng PDF">
+                        🖨️ In / PDF
+                    </button>
+                    <button class="header-btn" onclick="exportDataJSON()" title="Tải toàn bộ dữ liệu JSON">
+                        📥 Tải JSON
+                    </button>
+                </div>
+            </div>
+
+            <div class="header-meta-bar">
+                <div class="meta-pill">
+                    <span>🕒 Cập nhật:</span>
+                    <strong>{datetime_display}</strong>
+                </div>
+                <div class="meta-pill">
+                    <span>⏱️ Khung giờ:</span>
+                    <strong>24 giờ qua</strong>
+                </div>
+                <div class="meta-pill">
+                    <span>📊 Tổng cộng:</span>
+                    <strong>{total_articles} bài viết</strong>
+                </div>
+                <div class="meta-pill">
+                    <span>🔗 Nguồn:</span>
+                    <strong>CafeF ({cafef_count})</strong> & <strong>Báo Đầu Tư ({baodautu_count})</strong>
+                </div>
+            </div>
+        </header>
+
+        <!-- KPI METRICS -->
+        <section class="metrics-grid">
+            <div class="metric-card">
+                <div class="metric-header">
+                    <span class="metric-label">Tổng bài viết 24h</span>
+                    <span class="metric-icon">📑</span>
+                </div>
+                <div class="metric-value">{total_articles}</div>
+                <div class="metric-footer">Hợp nhất từ 2 tờ báo tài chính</div>
+            </div>
+            <div class="metric-card">
+                <div class="metric-header">
+                    <span class="metric-label">Nguồn CafeF</span>
+                    <span class="metric-icon">🔵</span>
+                </div>
+                <div class="metric-value" style="color: var(--cafef-blue);">{cafef_count}</div>
+                <div class="metric-footer">{(cafef_count/total_articles*100) if total_articles else 0:.1f}% tổng số tin tức</div>
+            </div>
+            <div class="metric-card">
+                <div class="metric-header">
+                    <span class="metric-label">Nguồn Báo Đầu Tư</span>
+                    <span class="metric-icon">🔴</span>
+                </div>
+                <div class="metric-value" style="color: var(--baodautu-red);">{baodautu_count}</div>
+                <div class="metric-footer">{(baodautu_count/total_articles*100) if total_articles else 0:.1f}% tổng số tin tức</div>
+            </div>
+            <div class="metric-card">
+                <div class="metric-header">
+                    <span class="metric-label">Lĩnh vực sôi động nhất</span>
+                    <span class="metric-icon">🏆</span>
+                </div>
+                <div class="metric-value" style="font-size: 22px; margin-top: 4px;">{top_cat_count} <span style="font-size:14px; font-weight:normal;">bài</span></div>
+                <div class="metric-footer" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">{top_cat_name}</div>
+            </div>
+            <div class="metric-card">
+                <div class="metric-header">
+                    <span class="metric-label">Tin tuyển chọn nổi bật</span>
+                    <span class="metric-icon">⭐</span>
+                </div>
+                <div class="metric-value" style="color: var(--gold-accent);">{total_featured}</div>
+                <div class="metric-footer">5–10 bài tiêu biểu mỗi mục</div>
+            </div>
+        </section>
+
+        <!-- ANALYTICS CHART -->
+        <section class="analytics-card">
+            <div class="analytics-header">
+                <div class="analytics-title">
+                    <span>📊 Phân bổ tin bài theo 7 Trụ cột Kinh tế</span>
+                </div>
+                <div class="chart-legend">
+                    <div class="legend-item">
+                        <span class="legend-dot cafef"></span>
+                        <span>CafeF ({cafef_count})</span>
+                    </div>
+                    <div class="legend-item">
+                        <span class="legend-dot baodautu"></span>
+                        <span>Báo Đầu Tư ({baodautu_count})</span>
+                    </div>
+                </div>
+            </div>
+            <div class="chart-rows-container">
+                {chart_bars_html}
+            </div>
+        </section>
+
+        <!-- STICKY FILTER TOOLBAR -->
+        <div class="toolbar-sticky">
+            <div class="toolbar-main">
+                <div class="search-box-wrap">
+                    <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                    <input type="text" id="searchInput" class="search-input" placeholder="Tìm kiếm nhanh tiêu đề, tóm tắt, từ khóa (ví dụ: lãi suất, fdi, ngân hàng...)" oninput="handleSearch(this.value)">
+                    <button class="search-clear-btn" id="searchClearBtn" onclick="clearSearch()" title="Xóa tìm kiếm">✕</button>
+                </div>
+
+                <div class="filter-group-source">
+                    <button class="source-btn active" data-source="all" onclick="setSourceFilter('all', this)">Tất cả</button>
+                    <button class="source-btn cafef-btn" data-source="CafeF" onclick="setSourceFilter('CafeF', this)">🔵 CafeF</button>
+                    <button class="source-btn bdt-btn" data-source="Báo Đầu Tư" onclick="setSourceFilter('Báo Đầu Tư', this)">🔴 Báo Đầu Tư</button>
+                </div>
+
+                <div class="filter-group-view">
+                    <button class="view-btn active" id="btnFeaturedOnly" onclick="toggleFeaturedOnly(this)" title="Chuyển chế độ xem Tiêu biểu (5-10 tin/mục) hoặc Toàn bộ">
+                        ⭐ Tin tiêu biểu
+                    </button>
+                    <button class="view-btn" id="btnViewMode" onclick="toggleViewLayout(this)" title="Chuyển dạng Thẻ / Danh sách">
+                        🗂️ Thẻ
+                    </button>
+                </div>
+            </div>
+
+            <!-- CATEGORY PILLS -->
+            <div class="category-pills-bar">
+                {cat_filter_pills}
+            </div>
+
+            <div class="filter-status-info">
+                <span id="filterStats">Đang hiển thị tin tiêu biểu <strong>{total_featured}</strong> / {total_articles} bài viết</span>
+                <span id="activeFilterTags"></span>
+            </div>
+        </div>
+
+        <!-- MAIN NEWS CONTENT (7 CATEGORY SECTIONS) -->
+        <main id="mainContent">
+            {sections_html}
+        </main>
+
+        <!-- FOOTER -->
+        <footer class="app-footer">
+            <p>Báo cáo Dashboard Kinh tế & Đầu tư 24h được tạo tự động bởi <strong>Antigravity AI Assistant</strong></p>
+            <p style="margin-top: 6px;">Nguồn thông tin chính thức: <a href="https://cafef.vn" target="_blank" rel="noopener">CafeF.vn</a> & <a href="https://baodautu.vn" target="_blank" rel="noopener">baodautu.vn</a></p>
+            <p style="margin-top: 8px; font-size: 12px; color: var(--text-muted);">Phiên bản Dashboard Tương tác • Hỗ trợ mở ngoại tuyến trên mọi trình duyệt Web</p>
+        </footer>
+    </div>
+
+    <!-- FLOATING BACK TO TOP -->
+    <button class="back-to-top" id="backToTopBtn" onclick="scrollToTop()" title="Lên đầu trang">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="18 15 12 9 6 15"></polyline></svg>
+    </button>
+
+    <!-- TOAST NOTIFICATION -->
+    <div class="toast" id="toastBox">
+        <span id="toastIcon">📋</span>
+        <span id="toastMsg">Đã sao chép liên kết bài viết</span>
+    </div>
+
+    <!-- EMBEDDED DATA FOR JSON EXPORT -->
+    <script id="rawArticleData" type="application/json">
+        {json.dumps([{
+            'source': a.get('source'),
+            'title': a.get('title'),
+            'std_category': a.get('std_category'),
+            'original_category': a.get('category'),
+            'summary': a.get('summary'),
+            'url': a.get('url'),
+            'pub_date': a.get('pub_date').isoformat() if isinstance(a.get('pub_date'), datetime) else str(a.get('pub_date'))
+        } for a in articles], ensure_ascii=False)}
+    </script>
+
+    <!-- JAVASCRIPT LOGIC -->
+    <script>
+        // State: Mặc định hiển thị Tin tiêu biểu (5-10 tin/mục)
+        let currentSearch = "";
+        let currentSource = "all";
+        let currentCategory = "all";
+        let isFeaturedOnly = true;
+        let isListView = false;
+
+        // Theme Toggle
+        function toggleTheme() {{
+            const htmlEl = document.documentElement;
+            const currentTheme = htmlEl.getAttribute('data-theme') || 'light';
+            const newTheme = currentTheme === 'light' ? 'dark' : 'light';
+            htmlEl.setAttribute('data-theme', newTheme);
+            localStorage.setItem('dashboard_theme', newTheme);
+            updateThemeButton(newTheme);
+        }}
+
+        function updateThemeButton(theme) {{
+            const icon = document.getElementById('themeIcon');
+            const text = document.getElementById('themeText');
+            if (theme === 'dark') {{
+                icon.textContent = '☀️';
+                text.textContent = 'Chế độ sáng';
+            }} else {{
+                icon.textContent = '🌙';
+                text.textContent = 'Chế độ tối';
+            }}
+        }}
+
+        // Font Toggle (Times New Roman / Sans-serif)
+        function toggleFont() {{
+            const body = document.body;
+            const isTimes = body.classList.contains('font-times');
+            if (isTimes) {{
+                body.classList.remove('font-times');
+                body.classList.add('font-sans');
+                localStorage.setItem('dashboard_font', 'sans');
+                updateFontButton('sans');
+            }} else {{
+                body.classList.remove('font-sans');
+                body.classList.add('font-times');
+                localStorage.setItem('dashboard_font', 'times');
+                updateFontButton('times');
+            }}
+        }}
+
+        function updateFontButton(font) {{
+            const text = document.getElementById('fontText');
+            if (font === 'times') {{
+                text.textContent = 'Font: Times New Roman';
+            }} else {{
+                text.textContent = 'Font: Hiện đại';
+            }}
+        }}
+
+        // Khởi tạo Preferences
+        (function initPreferences() {{
+            const savedTheme = localStorage.getItem('dashboard_theme');
+            if (savedTheme) {{
+                document.documentElement.setAttribute('data-theme', savedTheme);
+                updateThemeButton(savedTheme);
+            }}
+            const savedFont = localStorage.getItem('dashboard_font');
+            if (savedFont) {{
+                document.body.classList.remove('font-sans', 'font-times');
+                document.body.classList.add('font-' + savedFont);
+                updateFontButton(savedFont);
+            }}
+        }})();
+
+        // Search Input Handling
+        function handleSearch(val) {{
+            currentSearch = (val || "").trim().toLowerCase();
+            const clearBtn = document.getElementById('searchClearBtn');
+            if (currentSearch.length > 0) {{
+                clearBtn.classList.add('active');
+            }} else {{
+                clearBtn.classList.remove('active');
+            }}
+            applyFilters();
+        }}
+
+        function clearSearch() {{
+            const input = document.getElementById('searchInput');
+            input.value = "";
+            currentSearch = "";
+            document.getElementById('searchClearBtn').classList.remove('active');
+            applyFilters();
+        }}
+
+        // Source Filter
+        function setSourceFilter(src, btn) {{
+            currentSource = src;
+            document.querySelectorAll('.source-btn').forEach(b => b.classList.remove('active'));
+            if (btn) btn.classList.add('active');
+            applyFilters();
+        }}
+
+        // Category Pills Filter
+        document.querySelectorAll('.filter-pill').forEach(pill => {{
+            pill.addEventListener('click', () => {{
+                document.querySelectorAll('.filter-pill').forEach(p => p.classList.remove('active'));
+                pill.classList.add('active');
+                currentCategory = pill.getAttribute('data-cat') || 'all';
+                applyFilters();
+            }});
+        }});
+
+        // Toggle Featured Only
+        function toggleFeaturedOnly(btn) {{
+            isFeaturedOnly = !isFeaturedOnly;
+            if (isFeaturedOnly) {{
+                btn.classList.add('active');
+                btn.textContent = '⭐ Tin tiêu biểu';
+            }} else {{
+                btn.classList.remove('active');
+                btn.textContent = '📋 Toàn bộ tin';
+            }}
+            applyFilters();
+        }}
+
+        // Expand all in single category
+        function showAllInCategory(catName, btn) {{
+            isFeaturedOnly = false;
+            const featBtn = document.getElementById('btnFeaturedOnly');
+            if (featBtn) {{
+                featBtn.classList.remove('active');
+                featBtn.textContent = '📋 Toàn bộ tin';
+            }}
+            applyFilters();
+            showToast("Đã mở rộng hiển thị toàn bộ bài viết");
+        }}
+
+        // Toggle View Mode (Grid vs List)
+        function toggleViewLayout(btn) {{
+            isListView = !isListView;
+            document.querySelectorAll('.news-grid').forEach(g => {{
+                if (isListView) {{
+                    g.classList.add('list-view');
+                }} else {{
+                    g.classList.remove('list-view');
+                }}
+            }});
+            if (isListView) {{
+                btn.textContent = '📑 Danh sách';
+                btn.classList.add('active');
+            }} else {{
+                btn.textContent = '🗂️ Thẻ';
+                btn.classList.remove('active');
+            }}
+        }}
+
+        // Unified Filter Engine
+        function applyFilters() {{
+            const cards = document.querySelectorAll('.news-card');
+            const sections = document.querySelectorAll('.category-section');
+            let visibleCount = 0;
+            const catVisibleCounts = {{}};
+
+            cards.forEach(card => {{
+                const src = card.getAttribute('data-source') || '';
+                const cat = card.getAttribute('data-category') || '';
+                const feat = card.getAttribute('data-featured') === 'true';
+                const title = card.getAttribute('data-title') || '';
+                const summary = card.getAttribute('data-summary') || '';
+
+                // Source match
+                const matchSrc = (currentSource === 'all' || src === currentSource);
+                // Category match
+                const matchCat = (currentCategory === 'all' || cat === currentCategory);
+                // Featured match
+                const matchFeat = (!isFeaturedOnly || feat);
+                // Search match
+                const matchSearch = (!currentSearch || title.includes(currentSearch) || summary.includes(currentSearch));
+
+                const isVisible = matchSrc && matchCat && matchFeat && matchSearch;
+
+                if (isVisible) {{
+                    card.style.display = '';
+                    visibleCount++;
+                    catVisibleCounts[cat] = (catVisibleCounts[cat] || 0) + 1;
+                }} else {{
+                    card.style.display = 'none';
+                }}
+            }});
+
+            // Ẩn/Hiện phân mục rỗng & thanh xem thêm
+            sections.forEach(sec => {{
+                const cat = sec.getAttribute('data-category');
+                const count = catVisibleCounts[cat] || 0;
+                if (count === 0) {{
+                    sec.style.display = 'none';
+                }} else {{
+                    sec.style.display = '';
+                }}
+                const expandBar = sec.querySelector('.section-expand-bar');
+                if (expandBar) {{
+                    if (!isFeaturedOnly || currentSearch) {{
+                        expandBar.style.display = 'none';
+                    }} else {{
+                        expandBar.style.display = '';
+                    }}
+                }}
+            }});
+
+            // Cập nhật text trạng thái
+            const statsEl = document.getElementById('filterStats');
+            const total = {total_articles};
+            if (isFeaturedOnly && !currentSearch && currentSource === 'all' && currentCategory === 'all') {{
+                statsEl.innerHTML = `Đang hiển thị tin tiêu biểu <strong>${{visibleCount}}</strong> / ${{total}} bài viết`;
+            }} else if (visibleCount === total) {{
+                statsEl.innerHTML = `Đang hiển thị toàn bộ <strong>${{total}}</strong> bài viết`;
+            }} else {{
+                statsEl.innerHTML = `Tìm thấy <strong>${{visibleCount}}</strong> / ${{total}} bài viết phù hợp`;
+            }}
+        }}
+
+        // Copy Article Link
+        function copyArticleLink(btn) {{
+            const url = btn.getAttribute('data-url');
+            if (!url || url === '#') return;
+            navigator.clipboard.writeText(url).then(() => {{
+                showToast("Đã sao chép liên kết vào bộ nhớ tạm");
+                const span = btn.querySelector('span');
+                const originalText = span.textContent;
+                span.textContent = "Đã chép!";
+                setTimeout(() => {{
+                    span.textContent = originalText;
+                }}, 1800);
+            }}).catch(() => {{
+                showToast("Không thể sao chép liên kết");
+            }});
+        }}
+
+        // Toast Feedback
+        function showToast(msg) {{
+            const toast = document.getElementById('toastBox');
+            document.getElementById('toastMsg').textContent = msg;
+            toast.classList.add('show');
+            setTimeout(() => {{
+                toast.classList.remove('show');
+            }}, 2400);
+        }}
+
+        // Back to top
+        window.addEventListener('scroll', () => {{
+            const btn = document.getElementById('backToTopBtn');
+            if (window.scrollY > 300) {{
+                btn.classList.add('show');
+            }} else {{
+                btn.classList.remove('show');
+            }}
+        }});
+
+        function scrollToTop() {{
+            window.scrollTo({{ top: 0, behavior: 'smooth' }});
+        }}
+
+        // Export JSON Data
+        function exportDataJSON() {{
+            const rawDataEl = document.getElementById('rawArticleData');
+            if (!rawDataEl) return;
+            const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(rawDataEl.textContent.trim());
+            const downloadAnchor = document.createElement('a');
+            downloadAnchor.setAttribute("href", dataStr);
+            downloadAnchor.setAttribute("download", "financial_news_digest_{now.strftime('%Y%m%d_%H%M%S')}.json");
+            document.body.appendChild(downloadAnchor);
+            downloadAnchor.click();
+            downloadAnchor.remove();
+            showToast("Đã tải xuống file dữ liệu JSON");
+        }}
+
+        // Áp dụng bộ lọc ban đầu khi tải trang
+        document.addEventListener('DOMContentLoaded', () => {{
+            applyFilters();
+        }});
+    </script>
+</body>
+</html>
+"""
+    return full_html
+
+def export_combined_dashboard_html(articles, cafef_count, baodautu_count, output_dir):
+    """Xuất file Dashboard HTML tương tác độc lập"""
+    os.makedirs(output_dir, exist_ok=True)
+    now = datetime.now(VN_TZ)
+    date_str = now.strftime('%Y-%m-%d')
+    time_str = now.strftime('%H%M%S')
+    
+    html_filename = f"combined_dashboard_{date_str}_{time_str}.html"
+    dashboard_path = os.path.join(output_dir, html_filename)
+    latest_path = os.path.join(output_dir, "combined_dashboard_latest.html")
+    
+    html_content = generate_html_dashboard(articles, cafef_count, baodautu_count, generated_time=now)
+    
+    with open(dashboard_path, 'w', encoding='utf-8') as f:
+        f.write(html_content)
+        
+    with open(latest_path, 'w', encoding='utf-8') as f:
+        f.write(html_content)
+        
+    return dashboard_path
+
+if __name__ == '__main__':
+    reports_dir = os.path.join(os.path.dirname(__file__), "reports")
+    json_files = [os.path.join(reports_dir, f) for f in os.listdir(reports_dir) if f.startswith('combined_digest_') and f.endswith('.json')]
+    if json_files:
+        latest = max(json_files, key=os.path.getmtime)
+        print(f"Loading test data from: {latest}")
+        with open(latest, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        out_path = export_combined_dashboard_html(data, None, None, reports_dir)
+        print(f"Generated test dashboard at: {out_path}")

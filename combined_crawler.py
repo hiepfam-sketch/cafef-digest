@@ -34,6 +34,7 @@ except ImportError:
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cafef_crawler import crawl_cafef_news
 from baodautu_crawler import crawl_baodautu_news
+from dashboard_builder import export_combined_dashboard_html
 
 try:
     from email_sender import send_digest_email
@@ -442,7 +443,7 @@ def export_combined_docx(articles, cafef_count, baodautu_count, output_dir):
     doc.save(docx_path)
     return docx_path
 
-def build_combined_html_email(articles, cafef_count, baodautu_count, date_str):
+def build_combined_html_email(articles, cafef_count, baodautu_count, date_str, dashboard_filename=None, docx_filename=None):
     """Xây dựng 1 Email duy nhất tổng hợp cả CafeF & Báo Đầu Tư"""
     total = len(articles)
     grouped = {}
@@ -519,6 +520,8 @@ def build_combined_html_email(articles, cafef_count, baodautu_count, date_str):
         </div>
         """
 
+    dash_name = dashboard_filename or "combined_dashboard.html"
+
     html = f"""
     <!DOCTYPE html>
     <html lang="vi">
@@ -551,11 +554,14 @@ def build_combined_html_email(articles, cafef_count, baodautu_count, date_str):
                     {sections_html}
 
                     <!-- ATTACHMENT NOTICE -->
-                    <div style="margin-top:28px; padding:16px; background-color:#ebf8ff; border-radius:6px; border:1px dashed #3182ce; text-align:center;">
-                        <span style="font-size:18px;">📎</span>
-                        <span style="font-family:'Times New Roman', Times, serif; font-size:15px; color:#2b6cb0; font-weight:bold; margin-left:6px;">
-                            Báo cáo Word (.docx) hợp nhất toàn bộ bài viết từ cả 2 báo đã được đính kèm (Font Times New Roman, cỡ 12+).
-                        </span>
+                    <div style="margin-top:28px; padding:18px 20px; background-color:#eff6ff; border-radius:8px; border:1px solid #bfdbfe; text-align:center;">
+                        <span style="font-size:26px;">📊</span>
+                        <div style="font-family:'Times New Roman', Times, serif; font-size:16px; color:#1e40af; font-weight:bold; margin-top:6px;">
+                            Báo cáo Dashboard HTML tương tác đã được đính kèm: <u>{dash_name}</u>
+                        </div>
+                        <p style="margin:6px 0 0 0; font-family:'Times New Roman', Times, serif; font-size:14px; color:#3b82f6; line-height:1.5;">
+                            Tải về và mở trực tiếp trên mọi trình duyệt (Chrome, Safari, Edge, điện thoại...) không cần cài Word. Hỗ trợ tìm kiếm nhanh, lọc theo từng báo, lọc 7 lĩnh vực và chuyển đổi giao diện sáng/tối.
+                        </p>
                     </div>
                 </td>
             </tr>
@@ -572,8 +578,8 @@ def build_combined_html_email(articles, cafef_count, baodautu_count, date_str):
     """
     return html
 
-def export_reports(articles, cafef_count, baodautu_count, output_dir):
-    """Xuất báo cáo chung đầy đủ 3 định dạng: Markdown, JSON và Word (.docx)"""
+def export_reports(articles, cafef_count, baodautu_count, output_dir, export_docx=False):
+    """Xuất báo cáo chung: JSON, Markdown và Dashboard HTML tương tác (thay thế Word)"""
     os.makedirs(output_dir, exist_ok=True)
     now = datetime.now(VN_TZ)
     date_str = now.strftime('%Y-%m-%d')
@@ -658,13 +664,16 @@ def export_reports(articles, cafef_count, baodautu_count, output_dir):
                     f.write(f"  - {item.get('summary')}\n")
             f.write("\n")
 
-    # 3. Word (.docx)
-    docx_path = export_combined_docx(articles, cafef_count, baodautu_count, output_dir)
+    # 3. HTML Dashboard (Định dạng chính thay thế Word)
+    dashboard_path = export_combined_dashboard_html(articles, cafef_count, baodautu_count, output_dir)
 
-    return md_path, json_path, docx_path
+    # 4. Word (.docx) tùy chọn nếu người dùng yêu cầu
+    docx_path = export_combined_docx(articles, cafef_count, baodautu_count, output_dir) if export_docx else None
 
-def send_combined_email(articles, cafef_count, baodautu_count, docx_path=None):
-    """Gửi email hợp nhất chứa cả CafeF & Báo Đầu Tư"""
+    return md_path, json_path, dashboard_path, docx_path
+
+def send_combined_email(articles, cafef_count, baodautu_count, dashboard_path=None, docx_path=None):
+    """Gửi email hợp nhất đính kèm Dashboard HTML tương tác"""
     from email_sender import load_email_config, smtplib, MIMEMultipart, MIMEText, MIMEBase, encoders
 
     config = load_email_config()
@@ -686,15 +695,6 @@ def send_combined_email(articles, cafef_count, baodautu_count, docx_path=None):
     else:
         recipient_list = [str(raw_recipient).strip()] if raw_recipient else []
 
-    # Loại bỏ trùng lặp và giữ nguyên thứ tự
-    seen = set()
-    deduped = []
-    for r in recipient_list:
-        if r.lower() not in seen:
-            seen.add(r.lower())
-            deduped.append(r)
-    recipient_list = deduped
-
     if not recipient_list:
         print("[!] Không tìm thấy địa chỉ email người nhận (recipient_email).")
         return False
@@ -709,28 +709,44 @@ def send_combined_email(articles, cafef_count, baodautu_count, docx_path=None):
     date_str = now.strftime('%d/%m/%Y')
 
     msg = MIMEMultipart('mixed')
-    msg['Subject'] = f"📰 [Daily Digest] Tổng hợp Tin tức Kinh tế & Đầu tư 24h (CafeF & Báo Đầu Tư) - {date_str}"
-    msg['From'] = f"Kinh tế & Đầu tư 24h <{sender}>"
+    msg['Subject'] = f"📊 [Daily Dashboard] Tổng hợp Tin tức Kinh tế & Đầu tư 24h (CafeF & Báo Đầu Tư) - {date_str}"
+    msg['From'] = f"Dashboard Kinh tế & Đầu tư 24h <{sender}>"
     msg['To'] = recipient_str
 
+    # Tên file đính kèm
+    dash_filename = os.path.basename(dashboard_path) if dashboard_path else None
+    docx_filename = os.path.basename(docx_path) if docx_path else None
+
     # HTML body
-    html_content = build_combined_html_email(articles, cafef_count, baodautu_count, date_str)
+    html_content = build_combined_html_email(articles, cafef_count, baodautu_count, date_str, dashboard_filename=dash_filename, docx_filename=docx_filename)
     part_html = MIMEText(html_content, 'html', 'utf-8')
     msg.attach(part_html)
 
-    # Đính kèm file docx
+    # Đính kèm Dashboard HTML tương tác (thay thế Word)
+    if dashboard_path and os.path.exists(dashboard_path):
+        try:
+            with open(dashboard_path, 'rb') as f:
+                part_file = MIMEBase('text', 'html')
+                part_file.set_payload(f.read())
+            encoders.encode_base64(part_file)
+            part_file.add_header('Content-Disposition', f'attachment; filename="{dash_filename}"')
+            msg.attach(part_file)
+            print(f"[*] Đã đính kèm tệp Dashboard HTML tương tác: {dash_filename}")
+        except Exception as e:
+            print(f"[!] Lỗi khi đính kèm Dashboard HTML: {e}")
+
+    # Đính kèm file docx nếu có
     if docx_path and os.path.exists(docx_path):
         try:
             with open(docx_path, 'rb') as f:
                 part_file = MIMEBase('application', 'vnd.openxmlformats-officedocument.wordprocessingml.document')
                 part_file.set_payload(f.read())
             encoders.encode_base64(part_file)
-            filename = os.path.basename(docx_path)
-            part_file.add_header('Content-Disposition', f'attachment; filename="{filename}"')
+            part_file.add_header('Content-Disposition', f'attachment; filename="{docx_filename}"')
             msg.attach(part_file)
-            print(f"[*] Đã đính kèm tệp báo cáo hợp nhất: {filename}")
+            print(f"[*] Đã đính kèm tệp báo cáo Word: {docx_filename}")
         except Exception as e:
-            print(f"[!] Lỗi khi đính kèm file: {e}")
+            print(f"[!] Lỗi khi đính kèm file Word: {e}")
 
     try:
         print(f"[*] Đang gửi email hợp nhất tới ({len(recipient_list)} người nhận): {recipient_str}...")
@@ -747,21 +763,26 @@ def send_combined_email(articles, cafef_count, baodautu_count, docx_path=None):
         return False
 
 def main():
-    parser = argparse.ArgumentParser(description="Unified Daily Digest: CafeF & Báo Đầu Tư")
+    parser = argparse.ArgumentParser(description="Unified Daily Digest Dashboard: CafeF & Báo Đầu Tư")
     parser.add_argument('--hours', type=int, default=24, help="Khoảng thời gian (mặc định: 24h)")
     parser.add_argument('--output-dir', type=str, default="./reports", help="Thư mục xuất báo cáo")
     parser.add_argument('--send-email', action='store_true', default=False, help="Gửi email báo cáo hợp nhất")
+    parser.add_argument('--export-docx', action='store_true', default=False, help="Xuất thêm file Word .docx (mặc định đã xuất Dashboard HTML)")
     args = parser.parse_args()
 
     articles, cafef_cnt, baodautu_cnt = crawl_and_combine_all(hours=args.hours)
     if articles:
-        md_file, json_file, docx_file = export_reports(articles, cafef_cnt, baodautu_cnt, args.output_dir)
+        md_file, json_file, dashboard_file, docx_file = export_reports(
+            articles, cafef_cnt, baodautu_cnt, args.output_dir, export_docx=args.export_docx
+        )
         print(f"\n[✓] Thành công! Đã tạo Báo cáo Hợp nhất:")
-        print(f"    - Word (.docx): {os.path.abspath(docx_file) if docx_file else 'N/A'}")
-        print(f"    - Markdown:     {os.path.abspath(md_file)}")
-        print(f"    - JSON:         {os.path.abspath(json_file)}")
+        print(f"    - Dashboard HTML: {os.path.abspath(dashboard_file) if dashboard_file else 'N/A'}")
+        print(f"    - Markdown:       {os.path.abspath(md_file)}")
+        print(f"    - JSON:           {os.path.abspath(json_file)}")
+        if docx_file:
+            print(f"    - Word (.docx):   {os.path.abspath(docx_file)}")
         if args.send_email:
-            send_combined_email(articles, cafef_cnt, baodautu_cnt, docx_path=docx_file)
+            send_combined_email(articles, cafef_cnt, baodautu_cnt, dashboard_path=dashboard_file, docx_path=docx_file)
     else:
         print("\n[!] Không tìm thấy bài viết nào.")
 
