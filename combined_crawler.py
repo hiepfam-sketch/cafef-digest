@@ -748,19 +748,57 @@ def send_combined_email(articles, cafef_count, baodautu_count, dashboard_path=No
         except Exception as e:
             print(f"[!] Lỗi khi đính kèm file Word: {e}")
 
-    try:
-        print(f"[*] Đang gửi email hợp nhất tới ({len(recipient_list)} người nhận): {recipient_str}...")
-        with smtplib.SMTP(smtp_server, smtp_port, timeout=25) as server:
-            server.ehlo()
-            server.starttls()
-            server.ehlo()
-            server.login(sender, app_pwd)
-            server.send_message(msg, to_addrs=recipient_list)
-        print(f"[✓] GỬI EMAIL BÁO CÁO HỢP NHẤT THÀNH CÔNG đến ({len(recipient_list)} người nhận): {recipient_str}")
-        return True
-    except Exception as e:
-        print(f"[!] Lỗi gửi email: {e}")
-        return False
+    import ssl
+    import time
+
+    ssl_context = ssl.create_default_context()
+    attempts = []
+    if smtp_port == 465:
+        attempts = [("SSL", 465), ("STARTTLS", 587)]
+    else:
+        attempts = [("STARTTLS", smtp_port), ("SSL", 465)]
+
+    print(f"[*] Đang gửi email hợp nhất tới ({len(recipient_list)} người nhận): {recipient_str}...")
+    last_error = None
+
+    for mode, port in attempts:
+        for retry in range(1, 3):
+            step = "connect"
+            try:
+                print(f"[*] Thử kết nối SMTP ({mode} {smtp_server}:{port}, lần {retry}/2)...")
+                if mode == "SSL":
+                    with smtplib.SMTP_SSL(smtp_server, port, timeout=30, context=ssl_context) as server:
+                        step = "ehlo"
+                        server.ehlo()
+                        step = "login"
+                        server.login(sender, app_pwd)
+                        step = "send_message"
+                        server.send_message(msg, to_addrs=recipient_list)
+                else:
+                    with smtplib.SMTP(smtp_server, port, timeout=30) as server:
+                        step = "ehlo"
+                        server.ehlo()
+                        step = "starttls"
+                        server.starttls(context=ssl_context)
+                        step = "ehlo_after_tls"
+                        server.ehlo()
+                        step = "login"
+                        server.login(sender, app_pwd)
+                        step = "send_message"
+                        server.send_message(msg, to_addrs=recipient_list)
+                print(f"[✓] GỬI EMAIL BÁO CÁO HỢP NHẤT THÀNH CÔNG ({mode}:{port}) đến ({len(recipient_list)} người nhận): {recipient_str}")
+                return True
+            except smtplib.SMTPAuthenticationError as e:
+                print(f"[!] Lỗi xác thực SMTP tại bước '{step}' ({mode}:{port}): {type(e).__name__}: {e}")
+                return False
+            except Exception as e:
+                last_error = e
+                print(f"[!] Lỗi gửi email tại bước '{step}' ({mode}:{port}, lần {retry}/2): {type(e).__name__}: {e}")
+                if retry < 2:
+                    time.sleep(3)
+
+    print(f"[!] Gửi email thất bại sau tất cả các lần thử. Lỗi cuối: {type(last_error).__name__}: {last_error}")
+    return False
 
 def main():
     parser = argparse.ArgumentParser(description="Unified Daily Digest Dashboard: CafeF & Báo Đầu Tư")
@@ -782,7 +820,9 @@ def main():
         if docx_file:
             print(f"    - Word (.docx):   {os.path.abspath(docx_file)}")
         if args.send_email:
-            send_combined_email(articles, cafef_cnt, baodautu_cnt, dashboard_path=dashboard_file, docx_path=docx_file)
+            ok = send_combined_email(articles, cafef_cnt, baodautu_cnt, dashboard_path=dashboard_file, docx_path=docx_file)
+            if not ok:
+                sys.exit(1)
     else:
         print("\n[!] Không tìm thấy bài viết nào.")
 
