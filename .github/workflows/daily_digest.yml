@@ -2,8 +2,9 @@ name: Daily Financial & Investment News Digest (CafeF & Bao Dau Tu)
 
 on:
   schedule:
-    # 00:00 UTC = 07:00 sáng giờ Việt Nam (UTC+7) mỗi ngày
-    - cron: '0 0 * * *'
+    # 23:37 UTC = 06:37 sáng giờ Việt Nam (UTC+7) mỗi ngày
+    # Chọn phút lẻ trước 00:00 UTC để tránh cao điểm tắc nghẽn cron đầu ngày UTC của GitHub Actions
+    - cron: '37 23 * * *'
   workflow_dispatch: # Nút bấm chạy thử thủ công bất cứ lúc nào
 
 jobs:
