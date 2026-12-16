@@ -5,10 +5,10 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-User=hiep
-WorkingDirectory=/home/hiep/cafef-digest
+User=<YOUR_LINUX_USER>
+WorkingDirectory=/home/<YOUR_LINUX_USER>/cafef-digest
 Environment=PYTHONUNBUFFERED=1
 # Them --send-email neu muon gui email moi sang, hoac bo --send-email neu chi xuat Dashboard HTML
-ExecStart=/home/hiep/cafef-digest/run_local.sh --send-email
-StandardOutput=append:/home/hiep/cafef-digest/digest.log
-StandardError=append:/home/hiep/cafef-digest/digest.log
+ExecStart=/home/<YOUR_LINUX_USER>/cafef-digest/run_local.sh --send-email
+StandardOutput=append:/home/<YOUR_LINUX_USER>/cafef-digest/digest.log
+StandardError=append:/home/<YOUR_LINUX_USER>/cafef-digest/digest.log

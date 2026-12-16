@@ -48,9 +48,9 @@ nano .env   # Điền GEMINI_API_KEY và thông tin Gmail (nếu muốn gửi em
 docker compose up -d --build
 ```
 
-Sau khi chạy xong, mở trình duyệt trên máy Asus/VAIO/điện thoại và ghim bookmark:
-- Trong mạng nhà: `http://10.148.80.50:8088/latest_dashboard.html`
-- Ngoài nhà (qua Tailscale): `http://100.127.11.7:8088/latest_dashboard.html`
+Sau khi chạy xong, mở trình duyệt và ghim bookmark:
+- Trong mạng nhà: `http://<LAN_IP>:8088/latest_dashboard.html`
+- Ngoài nhà (qua Tailscale): `http://<TAILSCALE_IP>:8088/latest_dashboard.html`
 
 Chạy tay bất kỳ lúc nào:
 ```bash
@@ -72,7 +72,7 @@ chmod +x run_local.sh
 **Đặt lịch 07:00 sáng giờ VN bằng systemd timer (khuyên dùng):**
 ```bash
 sudo cp deploy/cafef-digest.service deploy/cafef-digest.timer /etc/systemd/system/
-# Sửa /etc/systemd/system/cafef-digest.service nếu muốn bỏ --send-email
+# Sửa User và đường dẫn trong /etc/systemd/system/cafef-digest.service cho khớp máy chủ
 sudo systemctl daemon-reload
 sudo systemctl enable --now cafef-digest.timer
 systemctl list-timers cafef-digest.timer
@@ -81,7 +81,7 @@ systemctl list-timers cafef-digest.timer
 **Hoặc dùng `crontab -e`:**
 ```cron
 CRON_TZ=Asia/Ho_Chi_Minh
-0 7 * * * /home/hiep/cafef-digest/run_local.sh --send-email >> /home/hiep/cafef-digest/digest.log 2>&1
+0 7 * * * $HOME/cafef-digest/run_local.sh --send-email >> $HOME/cafef-digest/digest.log 2>&1
 ```
 
 ---
