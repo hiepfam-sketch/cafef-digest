@@ -7,7 +7,8 @@ services:
     container_name: cafef-digest
     restart: unless-stopped
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       - TZ=Asia/Ho_Chi_Minh
       - CRON_SCHEDULE=0 7 * * *
