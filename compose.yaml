@@ -11,9 +11,15 @@ services:
         required: false
     environment:
       - TZ=Asia/Ho_Chi_Minh
-      - CRON_SCHEDULE=0 7 * * *
-      - SEND_EMAIL=true
-      - RUN_ON_START=true
+      - CRON_SCHEDULE=${CRON_SCHEDULE:-0 7 * * *}
+      - SEND_EMAIL=${SEND_EMAIL:-true}
+      - RUN_ON_START=${RUN_ON_START:-true}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-4-hydrogen}
+      - GEMINI_THINKING_LEVEL=${GEMINI_THINKING_LEVEL:-medium}
+      - GMAIL_USER=${GMAIL_USER:-}
+      - GMAIL_APP_PASSWORD=${GMAIL_APP_PASSWORD:-}
+      - RECIPIENT_EMAIL=${RECIPIENT_EMAIL:-}
     volumes:
       - ./reports:/app/reports
 
