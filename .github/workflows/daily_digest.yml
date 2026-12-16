@@ -1,11 +1,9 @@
 name: Daily Financial & Investment News Digest (CafeF & Bao Dau Tu)
 
 on:
-  schedule:
-    # 17:17 UTC = 00:17 sáng giờ Việt Nam (UTC+7) mỗi ngày
-    # Đặt sớm hẳn vào 00:17 sáng VN (phút lẻ, xa 00:00 UTC) để kể cả khi GitHub Actions trễ 5–7 tiếng, email vẫn đến vào sáng sớm giờ VN
-    - cron: '17 17 * * *'
-  workflow_dispatch: # Nút bấm chạy thử thủ công bất cứ lúc nào
+  # Đã tắt lịch chạy tự động (schedule) vì hệ thống đã chuyển sang chạy đúng 07:00 sáng trên máy chủ HP t520.
+  # Chỉ giữ lại workflow_dispatch để bấm nút chạy tay dự phòng khi cần.
+  workflow_dispatch:
 
 jobs:
   digest:

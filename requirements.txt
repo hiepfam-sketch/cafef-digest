@@ -1,1 +1,2 @@
 python-docx>=1.1.0
+google-genai>=3.8.0; python_version >= "3.10"
