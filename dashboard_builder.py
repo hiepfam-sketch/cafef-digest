@@ -483,6 +483,7 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             background-color: var(--bg-page);
             color: var(--text-primary);
             line-height: 1.5;
+            overflow-x: hidden;
             -webkit-font-smoothing: antialiased;
             transition: background-color var(--transition-normal), color var(--transition-normal);
         }}
@@ -824,6 +825,7 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             top: 12px;
             z-index: 100;
             margin-bottom: 28px;
+            max-width: 100%;
             background-color: var(--bg-surface);
             border: 1px solid var(--border-subtle);
             border-radius: var(--radius-md);
@@ -839,14 +841,16 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             display: flex;
             align-items: center;
             justify-content: space-between;
-            gap: 16px;
+            gap: 12px;
             flex-wrap: wrap;
+            max-width: 100%;
         }}
 
         .search-box-wrap {{
             position: relative;
-            flex: 1;
-            min-width: 260px;
+            flex: 1 1 240px;
+            min-width: 0;
+            max-width: 100%;
         }}
 
         .search-icon {{
@@ -958,22 +962,32 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             border-color: var(--brand-primary);
         }}
 
+        [data-theme="dark"] .view-btn.active,
+        [data-theme="dark"] .filter-pill.active {{
+            color: #0b1120;
+            font-weight: 700;
+        }}
+
+        [data-theme="dark"] .filter-pill.active .pill-cnt {{
+            background: rgba(11, 17, 32, 0.18);
+            color: #0b1120;
+        }}
+
         /* CATEGORY FILTER PILLS */
         .category-pills-bar {{
             display: flex;
+            flex-wrap: wrap;
             align-items: center;
             gap: 8px;
-            overflow-x: auto;
-            padding-bottom: 4px;
-            scrollbar-width: thin;
+            overflow-x: visible;
+            max-width: 100%;
         }}
 
         .filter-pill {{
-            white-space: nowrap;
             border: 1px solid var(--border-subtle);
             background-color: var(--bg-surface-alt);
             color: var(--text-secondary);
-            padding: 5px 12px;
+            padding: 5px 11px;
             border-radius: var(--radius-full);
             font-size: 12.5px;
             font-weight: 600;
@@ -981,6 +995,8 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             display: inline-flex;
             align-items: center;
             gap: 6px;
+            max-width: 100%;
+            line-height: 1.3;
             transition: all var(--transition-fast);
         }}
 
@@ -1001,6 +1017,7 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             background: rgba(0,0,0,0.1);
             padding: 1px 6px;
             border-radius: var(--radius-full);
+            flex-shrink: 0;
         }}
 
         .filter-pill.active .pill-cnt {{
