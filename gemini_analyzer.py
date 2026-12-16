@@ -22,8 +22,9 @@ DEFAULT_THINKING_LEVEL = "medium"
 VALID_THINKING_LEVELS = ("low", "medium")
 INTERACTIONS_REST_URL = "https://generativelanguage.googleapis.com/v1/interactions"
 
-# Giới hạn số bài đưa vào prompt để giữ gọn token và RAM (< 100 MB)
-MAX_ARTICLES_FOR_AI = 220
+# Giới hạn số bài đưa vào prompt để giữ gọn token, phản hồi nhanh và nhẹ RAM (< 100 MB)
+MAX_ARTICLES_FOR_AI = 120
+DEFAULT_TIMEOUT_SEC = 300
 
 
 def load_dotenv_file(env_path=None):
@@ -129,10 +130,30 @@ def _build_response_schema(categories):
     }
 
 
+def _select_balanced_indices(articles, max_count=MAX_ARTICLES_FOR_AI):
+    """Chọn tối đa max_count bài mới nhất cân bằng giữa CafeF và Báo Đầu Tư, giữ nguyên index gốc."""
+    if len(articles) <= max_count:
+        return list(range(len(articles)))
+
+    cafef_idx = [i for i, a in enumerate(articles) if a.get("source") == "CafeF"]
+    bdt_idx = [i for i, a in enumerate(articles) if a.get("source") != "CafeF"]
+
+    bdt_quota = min(len(bdt_idx), max(40, max_count // 3))
+    cafef_quota = min(len(cafef_idx), max_count - bdt_quota)
+    # Nếu CafeF ít hơn quota, bù thêm cho Báo Đầu Tư
+    if cafef_quota + bdt_quota < max_count:
+        bdt_quota = min(len(bdt_idx), max_count - cafef_quota)
+
+    selected = sorted(cafef_idx[:cafef_quota] + bdt_idx[:bdt_quota])
+    return selected
+
+
 def _build_compact_articles_payload(articles):
-    """Tạo danh sách gọn nhẹ để gửi Gemini, tiết kiệm token và RAM."""
+    """Tạo danh sách gọn nhẹ để gửi Gemini, tiết kiệm token và rút ngắn thời gian phản hồi."""
+    selected_indices = _select_balanced_indices(articles, MAX_ARTICLES_FOR_AI)
     compact = []
-    for idx, art in enumerate(articles[:MAX_ARTICLES_FOR_AI]):
+    for idx in selected_indices:
+        art = articles[idx]
         pub_val = art.get("pub_date")
         if isinstance(pub_val, datetime):
             pub_str = pub_val.strftime("%H:%M %d/%m")
@@ -142,8 +163,8 @@ def _build_compact_articles_payload(articles):
             pub_str = ""
 
         summary = (art.get("summary") or "").strip()
-        if len(summary) > 220:
-            summary = summary[:217].rstrip() + "..."
+        if len(summary) > 140:
+            summary = summary[:137].rstrip() + "..."
 
         compact.append({
             "id": idx,
@@ -186,7 +207,7 @@ def _extract_text_from_rest_response(resp_json):
     return ""
 
 
-def _call_gemini_sdk(api_key, model, thinking_level, system_instruction, user_prompt, schema, timeout_sec=120):
+def _call_gemini_sdk(api_key, model, thinking_level, system_instruction, user_prompt, schema, timeout_sec=DEFAULT_TIMEOUT_SEC):
     """Gọi Gemini Interactions API bằng SDK `google-genai` (Python >= 3.10)."""
     from google import genai
 
@@ -211,7 +232,7 @@ def _call_gemini_sdk(api_key, model, thinking_level, system_instruction, user_pr
     return (interaction.output_text or "").strip()
 
 
-def _call_gemini_rest(api_key, model, thinking_level, system_instruction, user_prompt, schema, timeout_sec=120):
+def _call_gemini_rest(api_key, model, thinking_level, system_instruction, user_prompt, schema, timeout_sec=DEFAULT_TIMEOUT_SEC):
     """Gọi trực tiếp Gemini Interactions REST API bằng `urllib.request` (không cần thư viện ngoài)."""
     payload = {
         "model": model,
@@ -281,7 +302,7 @@ def analyze_articles_with_gemini(
     categories,
     thinking_level=None,
     model=None,
-    timeout_sec=120,
+    timeout_sec=DEFAULT_TIMEOUT_SEC,
 ):
     """
     Phân tích danh sách bài viết bằng Gemini (`gemini-4-hydrogen`).
@@ -308,10 +329,10 @@ def analyze_articles_with_gemini(
         chosen_thinking = DEFAULT_THINKING_LEVEL
 
     transport = _select_transport()
-    print(f"[*] Đang phân tích {min(len(articles), MAX_ARTICLES_FOR_AI)}/{len(articles)} bài viết bằng {chosen_model} "
-          f"(thinking_level={chosen_thinking}, mode={transport})...")
-
     compact_articles = _build_compact_articles_payload(articles)
+    print(f"[*] Đang phân tích {len(compact_articles)}/{len(articles)} bài viết bằng {chosen_model} "
+          f"(thinking_level={chosen_thinking}, mode={transport}, timeout={timeout_sec}s)...")
+
     category_list = list(categories)
     schema = _build_response_schema(category_list)
 
@@ -344,8 +365,13 @@ def analyze_articles_with_gemini(
                     system_instruction, user_prompt, schema, timeout_sec=timeout_sec
                 )
             except Exception as sdk_err:
-                print(f"[!] Lỗi khi gọi google-genai SDK ({type(sdk_err).__name__}: {sdk_err}) -> Thử fallback sang REST API...")
+                fallback_thinking = "low" if ("timeout" in type(sdk_err).__name__.lower() or "timed out" in str(sdk_err).lower()) else chosen_thinking
+                print(
+                    f"[!] Lỗi khi gọi google-genai SDK ({type(sdk_err).__name__}: {sdk_err}) -> "
+                    f"Thử fallback sang REST API (thinking_level={fallback_thinking})..."
+                )
                 transport = "rest-fallback"
+                chosen_thinking = fallback_thinking
                 raw_text = _call_gemini_rest(
                     api_key, chosen_model, chosen_thinking,
                     system_instruction, user_prompt, schema, timeout_sec=timeout_sec
