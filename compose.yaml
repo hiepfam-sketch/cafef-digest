@@ -1,0 +1,29 @@
+# Trien khai tren may chu HP t520 (Debian 13 + Docker + Portainer)
+# Truoc khi chay: tao tep .env tu .env.example (KHONG commit .env len Git)
+
+services:
+  cafef-digest:
+    build: .
+    container_name: cafef-digest
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - TZ=Asia/Ho_Chi_Minh
+      - CRON_SCHEDULE=0 7 * * *
+      - SEND_EMAIL=true
+      - RUN_ON_START=true
+    volumes:
+      - ./reports:/app/reports
+
+  # Web tinh sieu nhe (~5MB RAM) de mo reports/latest_dashboard.html tu Asus/VAIO/dien thoai
+  # Trong mang nha:  http://10.148.80.50:8088/latest_dashboard.html
+  # Qua Tailscale:   http://100.127.11.7:8088/latest_dashboard.html
+  cafef-web:
+    image: nginx:alpine
+    container_name: cafef-web
+    restart: unless-stopped
+    ports:
+      - "8088:80"
+    volumes:
+      - ./reports:/usr/share/nginx/html:ro

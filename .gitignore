@@ -1,3 +1,10 @@
 __pycache__/
 *.pyc
-
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+email_config.json
+reports/
+*.log

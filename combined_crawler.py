@@ -15,6 +15,8 @@ import re
 import html
 import json
 import argparse
+import webbrowser
+from pathlib import Path
 from datetime import datetime, timezone, timedelta
 from concurrent.futures import ThreadPoolExecutor
 
@@ -35,6 +37,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cafef_crawler import crawl_cafef_news
 from baodautu_crawler import crawl_baodautu_news
 from dashboard_builder import export_combined_dashboard_html
+from gemini_analyzer import (
+    analyze_articles_with_gemini,
+    load_dotenv_file,
+    DEFAULT_THINKING_LEVEL,
+    VALID_THINKING_LEVELS,
+)
 
 try:
     from email_sender import send_digest_email
@@ -443,7 +451,7 @@ def export_combined_docx(articles, cafef_count, baodautu_count, output_dir):
     doc.save(docx_path)
     return docx_path
 
-def build_combined_html_email(articles, cafef_count, baodautu_count, date_str, dashboard_filename=None, docx_filename=None):
+def build_combined_html_email(articles, cafef_count, baodautu_count, date_str, dashboard_filename=None, docx_filename=None, ai_analysis=None):
     """Xây dựng 1 Email duy nhất tổng hợp cả CafeF & Báo Đầu Tư"""
     total = len(articles)
     grouped = {}
@@ -452,6 +460,30 @@ def build_combined_html_email(articles, cafef_count, baodautu_count, date_str, d
     for a in articles:
         cat = a.get('std_category') or "Kinh tế Vĩ mô, Đầu tư & Chính sách"
         grouped.setdefault(cat, []).append(a)
+
+    # Khối Tóm tắt điều hành AI (nếu có)
+    ai_email_html = ""
+    if ai_analysis and isinstance(ai_analysis, dict) and ai_analysis.get("executive_summary"):
+        exec_text = html.escape(ai_analysis.get("executive_summary", ""))
+        takeaways = ai_analysis.get("key_takeaways") or []
+        takeaways_li = "".join(
+            f'<li style="margin-bottom:4px;">{html.escape(str(t))}</li>' for t in takeaways
+        )
+        takeaways_ul = (
+            f'<ul style="margin:8px 0 0 0; padding-left:18px; font-family:\'Times New Roman\', Times, serif; font-size:14px; color:#2d3748; line-height:1.55;">{takeaways_li}</ul>'
+            if takeaways_li else ""
+        )
+        ai_email_html = f"""
+        <div style="margin-bottom:22px; padding:16px 18px; background-color:#f0f9ff; border-left:4px solid #0f4c81; border-radius:6px;">
+            <div style="font-family:'Times New Roman', Times, serif; font-size:16px; font-weight:bold; color:#0f4c81; margin-bottom:6px;">
+                ✨ TÓM TẮT &amp; ĐIỂM NHẤN AI ({html.escape(str(ai_analysis.get('model', 'gemini-4-hydrogen')))})
+            </div>
+            <p style="margin:0; font-family:'Times New Roman', Times, serif; font-size:15px; color:#1a202c; line-height:1.6;">
+                {exec_text}
+            </p>
+            {takeaways_ul}
+        </div>
+        """
 
     # Thống kê nhanh theo nhãn
     badges_html = f"""
@@ -522,7 +554,7 @@ def build_combined_html_email(articles, cafef_count, baodautu_count, date_str, d
 
     dash_name = dashboard_filename or "combined_dashboard.html"
 
-    html = f"""
+    html_doc = f"""
     <!DOCTYPE html>
     <html lang="vi">
     <head>
@@ -550,6 +582,8 @@ def build_combined_html_email(articles, cafef_count, baodautu_count, date_str, d
                         {badges_html}
                     </div>
 
+                    {ai_email_html}
+
                     <!-- FEATURED SECTIONS -->
                     {sections_html}
 
@@ -576,9 +610,9 @@ def build_combined_html_email(articles, cafef_count, baodautu_count, date_str, d
     </body>
     </html>
     """
-    return html
+    return html_doc
 
-def export_reports(articles, cafef_count, baodautu_count, output_dir, export_docx=False):
+def export_reports(articles, cafef_count, baodautu_count, output_dir, export_docx=False, ai_analysis=None):
     """Xuất báo cáo chung: JSON, Markdown và Dashboard HTML tương tác (thay thế Word)"""
     os.makedirs(output_dir, exist_ok=True)
     now = datetime.now(VN_TZ)
@@ -616,6 +650,17 @@ def export_reports(articles, cafef_count, baodautu_count, output_dir, export_doc
         f.write(f"> **Tổng số bài viết:** {len(articles)} bài (CafeF: {cafef_count} bài | Báo Đầu Tư: {baodautu_count} bài)\n")
         f.write(f"> **Nguồn:** [CafeF.vn](https://cafef.vn/) & [baodautu.vn](https://baodautu.vn/)\n\n")
 
+        if ai_analysis and ai_analysis.get("executive_summary"):
+            f.write(f"## ✨ Tóm Tắt & Điểm Nhấn AI ({ai_analysis.get('model', 'gemini-4-hydrogen')})\n\n")
+            f.write(f"{ai_analysis.get('executive_summary')}\n\n")
+            for tk in ai_analysis.get("key_takeaways") or []:
+                f.write(f"- {tk}\n")
+            if ai_analysis.get("top_stories"):
+                f.write("\n### 🔥 Top Tin Quan Trọng Nhất\n\n")
+                for st in ai_analysis["top_stories"]:
+                    f.write(f"- **[{st.get('source')}]** [{st.get('title')}]({st.get('url')}): {st.get('reason')}\n")
+            f.write("\n---\n\n")
+
         f.write("## 📊 I. Thống Kê Theo Lĩnh Vực Trọng Tâm\n\n")
         f.write("| STT | Lĩnh vực | CafeF | Báo Đầu Tư | Tổng cộng |\n")
         f.write("| :---: | :--- | :---: | :---: | :---: |\n")
@@ -630,6 +675,7 @@ def export_reports(articles, cafef_count, baodautu_count, output_dir, export_doc
         f.write("\n---\n\n")
 
         f.write("## 🌟 II. Điểm Tin Tiêu Biểu Theo Lĩnh Vực (5 - 10 Tin Nổi Bật)\n\n")
+        ai_sector_insights = (ai_analysis or {}).get("sector_insights") or {}
         for cat, items in grouped.items():
             if not items:
                 continue
@@ -641,7 +687,8 @@ def export_reports(articles, cafef_count, baodautu_count, output_dir, export_doc
             featured = valid[:limit]
 
             f.write(f"### {info.get('icon', '📌')} {cat} ({len(items)} bài • Tuyển chọn {len(featured)} tin)\n\n")
-            f.write(f"💡 *{info.get('overview', '')}*\n\n")
+            overview_txt = ai_sector_insights.get(cat) or info.get('overview', '')
+            f.write(f"💡 *{overview_txt}*\n\n")
             for f_item in featured:
                 pub_str = f_item['pub_date'].strftime('%H:%M %d/%m') if f_item.get('pub_date') else ''
                 src = f"[{f_item.get('source')}]"
@@ -665,14 +712,16 @@ def export_reports(articles, cafef_count, baodautu_count, output_dir, export_doc
             f.write("\n")
 
     # 3. HTML Dashboard (Định dạng chính thay thế Word)
-    dashboard_path = export_combined_dashboard_html(articles, cafef_count, baodautu_count, output_dir)
+    dashboard_path = export_combined_dashboard_html(
+        articles, cafef_count, baodautu_count, output_dir, ai_analysis=ai_analysis
+    )
 
     # 4. Word (.docx) tùy chọn nếu người dùng yêu cầu
     docx_path = export_combined_docx(articles, cafef_count, baodautu_count, output_dir) if export_docx else None
 
     return md_path, json_path, dashboard_path, docx_path
 
-def send_combined_email(articles, cafef_count, baodautu_count, dashboard_path=None, docx_path=None):
+def send_combined_email(articles, cafef_count, baodautu_count, dashboard_path=None, docx_path=None, ai_analysis=None):
     """Gửi email hợp nhất đính kèm Dashboard HTML tương tác"""
     from email_sender import load_email_config, smtplib, MIMEMultipart, MIMEText, MIMEBase, encoders
 
@@ -718,7 +767,15 @@ def send_combined_email(articles, cafef_count, baodautu_count, dashboard_path=No
     docx_filename = os.path.basename(docx_path) if docx_path else None
 
     # HTML body
-    html_content = build_combined_html_email(articles, cafef_count, baodautu_count, date_str, dashboard_filename=dash_filename, docx_filename=docx_filename)
+    html_content = build_combined_html_email(
+        articles,
+        cafef_count,
+        baodautu_count,
+        date_str,
+        dashboard_filename=dash_filename,
+        docx_filename=docx_filename,
+        ai_analysis=ai_analysis,
+    )
     part_html = MIMEText(html_content, 'html', 'utf-8')
     msg.attach(part_html)
 
@@ -800,27 +857,92 @@ def send_combined_email(articles, cafef_count, baodautu_count, dashboard_path=No
     print(f"[!] Gửi email thất bại sau tất cả các lần thử. Lỗi cuối: {type(last_error).__name__}: {last_error}")
     return False
 
+
+def open_dashboard_in_browser(file_path):
+    """Mở file Dashboard HTML trên trình duyệt mặc định (bỏ qua an toàn trên máy chủ Linux headless)."""
+    if not file_path or not os.path.exists(file_path):
+        return False
+
+    abs_path = Path(file_path).resolve()
+    if sys.platform.startswith("linux") and not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+        print(f"[*] Môi trường Linux không có giao diện (headless) -> Bỏ qua mở trình duyệt. File sẵn sàng tại: {abs_path}")
+        return False
+
+    try:
+        uri = abs_path.as_uri()
+        opened = webbrowser.open(uri)
+        if opened:
+            print(f"[✓] Đã mở Dashboard trên trình duyệt: {uri}")
+        else:
+            print(f"[*] Không thể tự mở trình duyệt, anh mở thủ công tại: {abs_path}")
+        return opened
+    except Exception as e:
+        print(f"[!] Không thể mở trình duyệt ({e}). File sẵn sàng tại: {abs_path}")
+        return False
+
+
 def main():
+    load_dotenv_file()
+
     parser = argparse.ArgumentParser(description="Unified Daily Digest Dashboard: CafeF & Báo Đầu Tư")
     parser.add_argument('--hours', type=int, default=24, help="Khoảng thời gian (mặc định: 24h)")
     parser.add_argument('--output-dir', type=str, default="./reports", help="Thư mục xuất báo cáo")
     parser.add_argument('--send-email', action='store_true', default=False, help="Gửi email báo cáo hợp nhất")
     parser.add_argument('--export-docx', action='store_true', default=False, help="Xuất thêm file Word .docx (mặc định đã xuất Dashboard HTML)")
+    parser.add_argument(
+        '--thinking-level',
+        type=str,
+        choices=list(VALID_THINKING_LEVELS),
+        default=os.environ.get("GEMINI_THINKING_LEVEL", DEFAULT_THINKING_LEVEL),
+        help="Mức suy luận của Gemini gemini-4-hydrogen: low hoặc medium (mặc định: medium)"
+    )
+    parser.add_argument('--no-ai', action='store_true', default=False, help="Tắt bước phân tích Gemini, chạy thuần crawler")
+    parser.add_argument('--open', dest='open_browser', action='store_true', default=False, help="Tự động mở reports/latest_dashboard.html trên trình duyệt sau khi chạy xong")
     args = parser.parse_args()
 
     articles, cafef_cnt, baodautu_cnt = crawl_and_combine_all(hours=args.hours)
     if articles:
+        ai_analysis = None
+        if not args.no_ai:
+            articles, ai_analysis = analyze_articles_with_gemini(
+                articles,
+                categories=list(STANDARDIZED_CATEGORIES.keys()),
+                thinking_level=args.thinking_level,
+            )
+            if ai_analysis:
+                cafef_cnt = sum(1 for a in articles if a.get('source') == 'CafeF')
+                baodautu_cnt = sum(1 for a in articles if a.get('source') == 'Báo Đầu Tư')
+
         md_file, json_file, dashboard_file, docx_file = export_reports(
-            articles, cafef_cnt, baodautu_cnt, args.output_dir, export_docx=args.export_docx
+            articles,
+            cafef_cnt,
+            baodautu_cnt,
+            args.output_dir,
+            export_docx=args.export_docx,
+            ai_analysis=ai_analysis,
         )
+        latest_dashboard_file = os.path.join(args.output_dir, "latest_dashboard.html")
+
         print(f"\n[✓] Thành công! Đã tạo Báo cáo Hợp nhất:")
-        print(f"    - Dashboard HTML: {os.path.abspath(dashboard_file) if dashboard_file else 'N/A'}")
-        print(f"    - Markdown:       {os.path.abspath(md_file)}")
-        print(f"    - JSON:           {os.path.abspath(json_file)}")
+        print(f"    - Dashboard cố định: {os.path.abspath(latest_dashboard_file)}")
+        print(f"    - Dashboard lịch sử: {os.path.abspath(dashboard_file) if dashboard_file else 'N/A'}")
+        print(f"    - Markdown:          {os.path.abspath(md_file)}")
+        print(f"    - JSON:              {os.path.abspath(json_file)}")
         if docx_file:
-            print(f"    - Word (.docx):   {os.path.abspath(docx_file)}")
+            print(f"    - Word (.docx):      {os.path.abspath(docx_file)}")
+
+        if args.open_browser:
+            open_dashboard_in_browser(latest_dashboard_file)
+
         if args.send_email:
-            ok = send_combined_email(articles, cafef_cnt, baodautu_cnt, dashboard_path=dashboard_file, docx_path=docx_file)
+            ok = send_combined_email(
+                articles,
+                cafef_cnt,
+                baodautu_cnt,
+                dashboard_path=dashboard_file,
+                docx_path=docx_file,
+                ai_analysis=ai_analysis,
+            )
             if not ok:
                 sys.exit(1)
     else:

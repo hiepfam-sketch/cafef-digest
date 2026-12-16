@@ -1,0 +1,10 @@
+[Unit]
+Description=Run CafeF & Bao Dau Tu Daily Digest at 07:00 Vietnam time (UTC+7)
+
+[Timer]
+OnCalendar=*-*-* 07:00:00 Asia/Ho_Chi_Minh
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

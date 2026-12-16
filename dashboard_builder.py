@@ -58,7 +58,125 @@ STANDARDIZED_CATEGORIES = {
     }
 }
 
-def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, generated_time=None, default_font="times"):
+def _build_ai_summary_html(ai_analysis):
+    """Tạo khối HTML 'Tóm tắt & Điểm nhấn AI' hiển thị ở đầu Dashboard."""
+    if not ai_analysis or not isinstance(ai_analysis, dict):
+        return ""
+
+    exec_summary = (ai_analysis.get("executive_summary") or "").strip()
+    takeaways = ai_analysis.get("key_takeaways") or []
+    top_stories = ai_analysis.get("top_stories") or []
+    sector_insights = ai_analysis.get("sector_insights") or {}
+
+    if not exec_summary and not takeaways and not top_stories and not sector_insights:
+        return ""
+
+    model_name = html.escape(str(ai_analysis.get("model") or "gemini-4-hydrogen"))
+    thinking_lvl = html.escape(str(ai_analysis.get("thinking_level") or "medium"))
+    dups_removed = int(ai_analysis.get("duplicates_removed") or 0)
+    cats_refined = int(ai_analysis.get("categories_refined") or 0)
+
+    meta_badges = [f'<span class="ai-badge ai-badge-model">🤖 {model_name} • thinking: {thinking_lvl}</span>']
+    if dups_removed > 0:
+        meta_badges.append(f'<span class="ai-badge ai-badge-clean">🧹 Đã lọc {dups_removed} tin trùng</span>')
+    if cats_refined > 0:
+        meta_badges.append(f'<span class="ai-badge ai-badge-clean">🏷️ Chuẩn hóa {cats_refined} chuyên mục</span>')
+
+    takeaways_html = ""
+    if takeaways:
+        li_items = "".join(f"<li>{html.escape(str(t))}</li>" for t in takeaways)
+        takeaways_html = f"""
+        <div class="ai-block">
+            <h3 class="ai-subtitle">🎯 Điểm nhấn chính</h3>
+            <ul class="ai-takeaways-list">
+                {li_items}
+            </ul>
+        </div>
+        """
+
+    top_stories_html = ""
+    if top_stories:
+        story_cards = ""
+        for rank, st in enumerate(top_stories, 1):
+            src = st.get("source", "")
+            src_cls = "cafef" if src == "CafeF" else "baodautu"
+            title_esc = html.escape(st.get("title", ""))
+            url_esc = html.escape(st.get("url", "#"))
+            reason_esc = html.escape(st.get("reason", ""))
+            cat_esc = html.escape(st.get("std_category", ""))
+            pub_esc = html.escape(st.get("pub_date_str", ""))
+
+            story_cards += f"""
+            <div class="ai-story-item">
+                <div class="ai-story-rank">{rank}</div>
+                <div class="ai-story-body">
+                    <div class="ai-story-meta">
+                        <span class="badge-source {src_cls}">{html.escape(src)}</span>
+                        {f'<span class="ai-story-cat">{cat_esc}</span>' if cat_esc else ''}
+                        {f'<span class="ai-story-time">{pub_esc}</span>' if pub_esc else ''}
+                    </div>
+                    <a class="ai-story-link" href="{url_esc}" target="_blank" rel="noopener noreferrer">{title_esc}</a>
+                    {f'<p class="ai-story-reason">{reason_esc}</p>' if reason_esc else ''}
+                </div>
+            </div>
+            """
+        top_stories_html = f"""
+        <div class="ai-block">
+            <h3 class="ai-subtitle">🔥 Top tin quan trọng nhất 24h</h3>
+            <div class="ai-stories-grid">
+                {story_cards}
+            </div>
+        </div>
+        """
+
+    sector_html = ""
+    if sector_insights:
+        sector_cards = ""
+        for cat_name, insight_text in sector_insights.items():
+            icon = STANDARDIZED_CATEGORIES.get(cat_name, {}).get("icon", "📌")
+            cat_esc = html.escape(cat_name)
+            insight_esc = html.escape(str(insight_text))
+            sector_cards += f"""
+            <div class="ai-sector-card" onclick="jumpToCategory('{cat_esc}')" title="Nhấn để lọc chuyên mục này">
+                <div class="ai-sector-title">{icon} {cat_esc}</div>
+                <p class="ai-sector-text">{insight_esc}</p>
+            </div>
+            """
+        sector_html = f"""
+        <div class="ai-block">
+            <h3 class="ai-subtitle">🧭 Nhận định nhanh theo nhóm ngành</h3>
+            <div class="ai-sectors-grid">
+                {sector_cards}
+            </div>
+        </div>
+        """
+
+    return f"""
+        <!-- AI EXECUTIVE SUMMARY & HIGHLIGHTS -->
+        <section class="ai-summary-card" id="aiSummarySection">
+            <div class="ai-card-header">
+                <div class="ai-title-wrap">
+                    <span class="ai-sparkle">✨</span>
+                    <div>
+                        <h2 class="ai-card-title">TÓM TẮT &amp; ĐIỂM NHẤN AI</h2>
+                        <div class="ai-badges-row">{''.join(meta_badges)}</div>
+                    </div>
+                </div>
+                <button class="ai-collapse-btn" id="aiCollapseBtn" onclick="toggleAiSummary()" title="Thu gọn / Mở rộng khối AI">
+                    Thu gọn ▲
+                </button>
+            </div>
+            <div class="ai-card-body" id="aiSummaryBody">
+                {f'<div class="ai-exec-box"><strong>Tóm tắt điều hành:</strong> {html.escape(exec_summary)}</div>' if exec_summary else ''}
+                {takeaways_html}
+                {top_stories_html}
+                {sector_html}
+            </div>
+        </section>
+    """
+
+
+def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, generated_time=None, default_font="times", ai_analysis=None):
     """
     Sinh mã HTML hoàn chỉnh cho Dashboard tài chính tổng hợp.
     100% self-contained, không phụ thuộc internet/CDN, tối ưu mọi thiết bị.
@@ -105,6 +223,10 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
     top_cat_name = top_cat['name'] if top_cat and top_cat['total'] > 0 else "N/A"
     top_cat_count = top_cat['total'] if top_cat else 0
 
+    # Khối Tóm tắt & Điểm nhấn AI (nếu có)
+    ai_summary_html = _build_ai_summary_html(ai_analysis)
+    ai_sector_insights = (ai_analysis or {}).get('sector_insights') or {}
+
     # Xây dựng các thanh biểu đồ SVG phân bố
     chart_bars_html = ""
     max_cat_count = max([s['total'] for s in cat_stats] + [1])
@@ -141,7 +263,9 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             continue
         info = STANDARDIZED_CATEGORIES.get(cat, {"icon": "📌", "overview": ""})
         icon = info.get("icon", "📌")
-        overview = info.get("overview", "")
+        ai_cat_insight = ai_sector_insights.get(cat, "").strip()
+        overview = ai_cat_insight if ai_cat_insight else info.get("overview", "")
+        overview_label = "✨ Nhận định AI:" if ai_cat_insight else "💡 Tóm lược xu hướng:"
 
         c_count = sum(1 for x in items if x.get('source') == 'CafeF')
         b_count = sum(1 for x in items if x.get('source') == 'Báo Đầu Tư')
@@ -231,7 +355,7 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
                 </div>
             </div>
 
-            {f'<div class="section-overview"><span class="overview-bulb">💡</span><strong>Tóm lược xu hướng:</strong> <em>{html.escape(overview)}</em></div>' if overview else ''}
+            {f'<div class="section-overview"><strong>{overview_label}</strong> <em>{html.escape(overview)}</em></div>' if overview else ''}
 
             <div class="news-grid">
                 {cards_html}
@@ -1249,6 +1373,259 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             }}
         }}
 
+        /* AI EXECUTIVE SUMMARY CARD */
+        .ai-summary-card {{
+            background: linear-gradient(135deg, rgba(15, 76, 129, 0.05) 0%, rgba(2, 132, 199, 0.06) 100%);
+            background-color: var(--bg-surface);
+            border: 1px solid var(--border-strong);
+            border-left: 5px solid var(--brand-primary);
+            border-radius: var(--radius-md);
+            padding: 22px 24px;
+            margin-bottom: 24px;
+            box-shadow: var(--shadow-md);
+        }}
+
+        [data-theme="dark"] .ai-summary-card {{
+            background: linear-gradient(135deg, rgba(56, 189, 248, 0.08) 0%, rgba(30, 41, 59, 0.95) 100%);
+        }}
+
+        .ai-card-header {{
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 12px;
+            flex-wrap: wrap;
+            margin-bottom: 16px;
+        }}
+
+        .ai-title-wrap {{
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }}
+
+        .ai-sparkle {{
+            font-size: 26px;
+            background: var(--brand-primary-light);
+            padding: 6px 10px;
+            border-radius: var(--radius-md);
+            line-height: 1;
+        }}
+
+        .ai-card-title {{
+            font-size: 18px;
+            font-weight: 800;
+            color: var(--brand-primary);
+            letter-spacing: 0.2px;
+            margin-bottom: 4px;
+        }}
+
+        .ai-badges-row {{
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+        }}
+
+        .ai-badge {{
+            display: inline-flex;
+            align-items: center;
+            font-size: 12px;
+            font-weight: 600;
+            padding: 2px 10px;
+            border-radius: var(--radius-full);
+        }}
+
+        .ai-badge-model {{
+            background-color: var(--brand-primary-light);
+            color: var(--brand-primary);
+        }}
+
+        [data-theme="dark"] .ai-badge-model {{
+            background-color: rgba(56, 189, 248, 0.18);
+            color: #7dd3fc;
+        }}
+
+        .ai-badge-clean {{
+            background-color: var(--gold-bg);
+            color: var(--gold-text);
+        }}
+
+        .ai-collapse-btn {{
+            background-color: var(--bg-surface-elevated);
+            color: var(--text-secondary);
+            border: 1px solid var(--border-subtle);
+            border-radius: var(--radius-full);
+            padding: 6px 14px;
+            font-size: 12.5px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all var(--transition-fast);
+        }}
+
+        .ai-collapse-btn:hover {{
+            border-color: var(--brand-primary);
+            color: var(--brand-primary);
+        }}
+
+        .ai-card-body.collapsed {{
+            display: none;
+        }}
+
+        .ai-exec-box {{
+            background-color: var(--bg-surface);
+            border: 1px solid var(--border-subtle);
+            border-radius: var(--radius-sm);
+            padding: 14px 16px;
+            margin-bottom: 16px;
+            font-size: 15px;
+            line-height: 1.65;
+            color: var(--text-primary);
+        }}
+
+        .ai-block {{
+            margin-top: 16px;
+        }}
+
+        .ai-subtitle {{
+            font-size: 15px;
+            font-weight: 700;
+            color: var(--text-primary);
+            margin-bottom: 10px;
+        }}
+
+        .ai-takeaways-list {{
+            margin: 0;
+            padding-left: 20px;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            color: var(--text-secondary);
+        }}
+
+        .ai-takeaways-list li {{
+            line-height: 1.55;
+        }}
+
+        .ai-stories-grid {{
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+            gap: 10px;
+        }}
+
+        .ai-story-item {{
+            display: flex;
+            gap: 10px;
+            background-color: var(--bg-surface);
+            border: 1px solid var(--border-subtle);
+            border-radius: var(--radius-sm);
+            padding: 12px 14px;
+            transition: border-color var(--transition-fast), transform var(--transition-fast);
+        }}
+
+        .ai-story-item:hover {{
+            border-color: var(--brand-primary);
+            transform: translateY(-1px);
+        }}
+
+        .ai-story-rank {{
+            flex-shrink: 0;
+            width: 24px;
+            height: 24px;
+            border-radius: 50%;
+            background-color: var(--brand-primary);
+            color: #ffffff;
+            font-size: 12px;
+            font-weight: 700;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            margin-top: 2px;
+        }}
+
+        .ai-story-body {{
+            min-width: 0;
+            flex: 1;
+        }}
+
+        .ai-story-meta {{
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin-bottom: 4px;
+            font-size: 12px;
+            color: var(--text-muted);
+        }}
+
+        .ai-story-cat {{
+            font-weight: 600;
+            color: var(--text-secondary);
+        }}
+
+        .ai-story-link {{
+            display: block;
+            color: var(--text-primary);
+            text-decoration: none;
+            font-weight: 700;
+            line-height: 1.4;
+            margin-bottom: 4px;
+        }}
+
+        .ai-story-link:hover {{
+            color: var(--brand-primary);
+            text-decoration: underline;
+        }}
+
+        .ai-story-reason {{
+            font-size: 13.5px;
+            color: var(--text-secondary);
+            line-height: 1.45;
+            margin: 0;
+        }}
+
+        .ai-sectors-grid {{
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+            gap: 10px;
+        }}
+
+        .ai-sector-card {{
+            background-color: var(--bg-surface);
+            border: 1px solid var(--border-subtle);
+            border-radius: var(--radius-sm);
+            padding: 10px 14px;
+            cursor: pointer;
+            transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+        }}
+
+        .ai-sector-card:hover {{
+            border-color: var(--brand-primary);
+            box-shadow: var(--shadow-sm);
+        }}
+
+        .ai-sector-title {{
+            font-size: 13.5px;
+            font-weight: 700;
+            color: var(--brand-primary);
+            margin-bottom: 4px;
+        }}
+
+        .ai-sector-text {{
+            font-size: 13.5px;
+            color: var(--text-secondary);
+            line-height: 1.5;
+            margin: 0;
+        }}
+
+        @media print {{
+            .ai-collapse-btn {{
+                display: none !important;
+            }}
+            .ai-card-body.collapsed {{
+                display: block !important;
+            }}
+        }}
+
         @media (max-width: 640px) {{
             .app-container {{
                 padding: 16px 12px 40px;
@@ -1259,7 +1636,7 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             .header-title-box h1 {{
                 font-size: 21px;
             }}
-            .news-grid {{
+            .news-grid, .ai-stories-grid, .ai-sectors-grid {{
                 grid-template-columns: 1fr;
             }}
         }}
@@ -1312,6 +1689,8 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
                 </div>
             </div>
         </header>
+
+        {ai_summary_html}
 
         <!-- KPI METRICS -->
         <section class="metrics-grid">
@@ -1726,6 +2105,30 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             showToast("Đã tải xuống file dữ liệu JSON");
         }}
 
+        // AI Summary Collapse & Jump to Category
+        function toggleAiSummary() {{
+            const body = document.getElementById('aiSummaryBody');
+            const btn = document.getElementById('aiCollapseBtn');
+            if (!body || !btn) return;
+            const collapsed = body.classList.toggle('collapsed');
+            btn.textContent = collapsed ? 'Mở rộng ▼' : 'Thu gọn ▲';
+        }}
+
+        function jumpToCategory(catName) {{
+            const pills = document.querySelectorAll('.filter-pill');
+            let matched = false;
+            pills.forEach(p => {{
+                if (p.getAttribute('data-cat') === catName) {{
+                    p.click();
+                    matched = true;
+                }}
+            }});
+            if (matched) {{
+                const mainEl = document.getElementById('mainContent');
+                if (mainEl) mainEl.scrollIntoView({{ behavior: 'smooth', block: 'start' }});
+            }}
+        }}
+
         // Áp dụng bộ lọc ban đầu khi tải trang
         document.addEventListener('DOMContentLoaded', () => {{
             applyFilters();
@@ -1736,8 +2139,8 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
 """
     return full_html
 
-def export_combined_dashboard_html(articles, cafef_count, baodautu_count, output_dir):
-    """Xuất file Dashboard HTML tương tác độc lập"""
+def export_combined_dashboard_html(articles, cafef_count, baodautu_count, output_dir, ai_analysis=None):
+    """Xuất đồng thời file Dashboard lịch sử (YYYY-MM-DD_HHMMSS) và file cố định latest_dashboard.html"""
     os.makedirs(output_dir, exist_ok=True)
     now = datetime.now(VN_TZ)
     date_str = now.strftime('%Y-%m-%d')
@@ -1745,9 +2148,15 @@ def export_combined_dashboard_html(articles, cafef_count, baodautu_count, output
     
     html_filename = f"combined_dashboard_{date_str}_{time_str}.html"
     dashboard_path = os.path.join(output_dir, html_filename)
-    latest_path = os.path.join(output_dir, "combined_dashboard_latest.html")
+    latest_path = os.path.join(output_dir, "latest_dashboard.html")
     
-    html_content = generate_html_dashboard(articles, cafef_count, baodautu_count, generated_time=now)
+    html_content = generate_html_dashboard(
+        articles,
+        cafef_count,
+        baodautu_count,
+        generated_time=now,
+        ai_analysis=ai_analysis,
+    )
     
     with open(dashboard_path, 'w', encoding='utf-8') as f:
         f.write(html_content)
