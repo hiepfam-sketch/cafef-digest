@@ -23,9 +23,9 @@ services:
     volumes:
       - ./reports:/app/reports
 
-  # Web tinh sieu nhe (~5MB RAM) de mo reports/latest_dashboard.html tu Asus/VAIO/dien thoai
-  # Trong mang nha:  http://10.148.80.50:8088/latest_dashboard.html
-  # Qua Tailscale:   http://100.127.11.7:8088/latest_dashboard.html
+  # Web tinh sieu nhe (~5MB RAM) de mo reports/latest_dashboard.html tu trinh duyet
+  # Trong mang nha:  http://<LAN_IP>:8088/latest_dashboard.html
+  # Qua Tailscale:   http://<TAILSCALE_IP>:8088/latest_dashboard.html
   cafef-web:
     image: nginx:alpine
     container_name: cafef-web
