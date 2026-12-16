@@ -395,6 +395,7 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="Dashboard tổng hợp bản tin kinh tế, tài chính, chứng khoán, bất động sản và đầu tư 24H từ CafeF và Báo Đầu Tư.">
     <title>Dashboard Bản Tin Kinh Tế & Đầu Tư 24H | CafeF & Báo Đầu Tư</title>
     <style>
         /* CSS RESET & VARIABLES */
@@ -419,10 +420,12 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             --border-strong: #cbd5e1;
             
             --brand-primary: #0f4c81;
+            --brand-on-primary: #ffffff;
             --brand-primary-light: #e0f2fe;
             --brand-primary-hover: #0a365c;
             
             --cafef-blue: #0284c7;
+            --cafef-text-accessible: #0369a1;
             --cafef-bg: #e0f2fe;
             --cafef-text: #0369a1;
             
@@ -459,10 +462,12 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             --border-strong: #475569;
             
             --brand-primary: #38bdf8;
+            --brand-on-primary: #0b1120;
             --brand-primary-light: #0369a1;
             --brand-primary-hover: #7dd3fc;
             
             --cafef-blue: #38bdf8;
+            --cafef-text-accessible: #38bdf8;
             --cafef-bg: rgba(56, 189, 248, 0.15);
             --cafef-text: #7dd3fc;
             
@@ -745,7 +750,7 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
 
         .chart-row {{
             display: grid;
-            grid-template-columns: 280px 1fr;
+            grid-template-columns: minmax(280px, 340px) 1fr;
             align-items: center;
             gap: 16px;
         }}
@@ -761,16 +766,21 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             display: flex;
             align-items: center;
             gap: 8px;
+            min-width: 0;
             font-size: 14px;
             font-weight: 600;
             color: var(--text-secondary);
-            white-space: nowrap;
+        }}
+
+        .chart-label > span:last-child {{
             overflow: hidden;
             text-overflow: ellipsis;
+            white-space: nowrap;
         }}
 
         .chart-icon {{
             font-size: 16px;
+            flex-shrink: 0;
         }}
 
         .chart-bar-container {{
@@ -816,7 +826,7 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             color: var(--text-primary);
         }}
 
-        .text-cafef {{ color: var(--cafef-blue); font-weight: 600; }}
+        .text-cafef {{ color: var(--cafef-text-accessible); font-weight: 600; }}
         .text-baodautu {{ color: var(--baodautu-red); font-weight: 600; }}
 
         /* FILTER TOOLBAR */
@@ -958,19 +968,8 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
 
         .view-btn.active {{
             background-color: var(--brand-primary);
-            color: #ffffff;
+            color: var(--brand-on-primary);
             border-color: var(--brand-primary);
-        }}
-
-        [data-theme="dark"] .view-btn.active,
-        [data-theme="dark"] .filter-pill.active {{
-            color: #0b1120;
-            font-weight: 700;
-        }}
-
-        [data-theme="dark"] .filter-pill.active .pill-cnt {{
-            background: rgba(11, 17, 32, 0.18);
-            color: #0b1120;
         }}
 
         /* CATEGORY FILTER PILLS */
@@ -981,6 +980,12 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             gap: 8px;
             overflow-x: visible;
             max-width: 100%;
+            scrollbar-width: none;
+            -ms-overflow-style: none;
+        }}
+
+        .category-pills-bar::-webkit-scrollbar {{
+            display: none;
         }}
 
         .filter-pill {{
@@ -1007,21 +1012,31 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
 
         .filter-pill.active {{
             background-color: var(--brand-primary);
-            color: #ffffff;
+            color: var(--brand-on-primary);
             border-color: var(--brand-primary);
         }}
 
         .filter-pill .pill-cnt {{
             font-size: 11px;
-            opacity: 0.85;
-            background: rgba(0,0,0,0.1);
+            opacity: 1;
+            color: var(--text-primary);
+            background: rgba(15, 23, 42, 0.08);
             padding: 1px 6px;
             border-radius: var(--radius-full);
             flex-shrink: 0;
         }}
 
+        [data-theme="dark"] .filter-pill .pill-cnt {{
+            background: rgba(248, 250, 252, 0.14);
+        }}
+
         .filter-pill.active .pill-cnt {{
-            background: rgba(255,255,255,0.25);
+            color: var(--brand-on-primary);
+            background: rgba(255, 255, 255, 0.22);
+        }}
+
+        [data-theme="dark"] .filter-pill.active .pill-cnt {{
+            background: rgba(11, 17, 32, 0.2);
         }}
 
         .filter-status-info {{
@@ -1127,7 +1142,7 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             box-shadow: var(--shadow-sm);
             display: flex;
             flex-direction: column;
-            justify-content: space-between;
+            justify-content: flex-start;
             position: relative;
             transition: transform var(--transition-fast), box-shadow var(--transition-fast), border-color var(--transition-fast);
         }}
@@ -1227,6 +1242,7 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
         }}
 
         .card-footer {{
+            margin-top: auto;
             display: flex;
             align-items: center;
             justify-content: space-between;
@@ -1293,7 +1309,7 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
         /* TOAST NOTIFICATION */
         .toast {{
             position: fixed;
-            bottom: 24px;
+            bottom: 80px;
             right: 24px;
             background-color: #0f172a;
             color: #ffffff;
@@ -1321,12 +1337,13 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
         .back-to-top {{
             position: fixed;
             bottom: 24px;
-            left: 24px;
+            left: auto;
+            right: 24px;
             width: 44px;
             height: 44px;
             border-radius: 50%;
             background-color: var(--brand-primary);
-            color: #ffffff;
+            color: var(--brand-on-primary);
             border: none;
             cursor: pointer;
             display: flex;
@@ -1336,12 +1353,14 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             opacity: 0;
             transform: scale(0.8);
             transition: all var(--transition-normal);
+            pointer-events: none;
             z-index: 99;
         }}
 
         .back-to-top.show {{
             opacity: 1;
             transform: scale(1);
+            pointer-events: auto;
         }}
 
         .back-to-top:hover {{
@@ -1643,6 +1662,14 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             }}
         }}
 
+        @media (max-width: 768px) {{
+            .toolbar-sticky {{
+                position: static;
+                padding: 12px 14px;
+                gap: 10px;
+            }}
+        }}
+
         @media (max-width: 640px) {{
             .app-container {{
                 padding: 16px 12px 40px;
@@ -1779,31 +1806,31 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
         <div class="toolbar-sticky">
             <div class="toolbar-main">
                 <div class="search-box-wrap">
-                    <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-                    <input type="text" id="searchInput" class="search-input" placeholder="Tìm kiếm nhanh tiêu đề, tóm tắt, từ khóa (ví dụ: lãi suất, fdi, ngân hàng...)" oninput="handleSearch(this.value)">
-                    <button class="search-clear-btn" id="searchClearBtn" onclick="clearSearch()" title="Xóa tìm kiếm">✕</button>
+                    <svg class="search-icon" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                    <input type="text" id="searchInput" class="search-input" aria-label="Tìm kiếm bài viết theo tiêu đề, tóm tắt hoặc từ khóa" placeholder="Tìm kiếm nhanh tiêu đề, tóm tắt, từ khóa (ví dụ: lãi suất, fdi, ngân hàng...)" oninput="handleSearch(this.value)">
+                    <button type="button" class="search-clear-btn" id="searchClearBtn" aria-label="Xóa từ khóa tìm kiếm" onclick="clearSearch()" title="Xóa tìm kiếm">✕</button>
                 </div>
 
-                <div class="filter-group-source">
-                    <button class="source-btn active" data-source="all" onclick="setSourceFilter('all', this)">Tất cả</button>
-                    <button class="source-btn cafef-btn" data-source="CafeF" onclick="setSourceFilter('CafeF', this)">🔵 CafeF</button>
-                    <button class="source-btn bdt-btn" data-source="Báo Đầu Tư" onclick="setSourceFilter('Báo Đầu Tư', this)">🔴 Báo Đầu Tư</button>
+                <div class="filter-group-source" role="group" aria-label="Lọc theo nguồn báo">
+                    <button type="button" class="source-btn active" data-source="all" onclick="setSourceFilter('all', this)">Tất cả</button>
+                    <button type="button" class="source-btn cafef-btn" data-source="CafeF" onclick="setSourceFilter('CafeF', this)">🔵 CafeF</button>
+                    <button type="button" class="source-btn bdt-btn" data-source="Báo Đầu Tư" onclick="setSourceFilter('Báo Đầu Tư', this)">🔴 Báo Đầu Tư</button>
                 </div>
 
                 <div class="filter-group-view">
-                    <button class="view-btn active" id="btnFeaturedOnly" onclick="toggleFeaturedOnly(this)" title="Chuyển chế độ xem Tiêu biểu (5-10 tin/mục) hoặc Toàn bộ">
+                    <button type="button" class="view-btn active" id="btnFeaturedOnly" onclick="toggleFeaturedOnly(this)" title="Chuyển chế độ xem Tiêu biểu (5-10 tin/mục) hoặc Toàn bộ">
                         ⭐ Tin tiêu biểu
                     </button>
-                    <button class="view-btn" id="btnViewMode" onclick="toggleViewLayout(this)" title="Chuyển dạng Thẻ / Danh sách">
+                    <button type="button" class="view-btn" id="btnViewMode" onclick="toggleViewLayout(this)" title="Chuyển dạng Thẻ / Danh sách">
                         🗂️ Thẻ
                     </button>
                 </div>
             </div>
 
             <!-- CATEGORY PILLS -->
-            <div class="category-pills-bar">
+            <nav class="category-pills-bar" aria-label="Lọc theo chuyên mục">
                 {cat_filter_pills}
-            </div>
+            </nav>
 
             <div class="filter-status-info">
                 <span id="filterStats">Đang hiển thị tin tiêu biểu <strong>{total_featured}</strong> / {total_articles} bài viết</span>
@@ -1814,6 +1841,10 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
         <!-- MAIN NEWS CONTENT (7 CATEGORY SECTIONS) -->
         <main id="mainContent">
             {sections_html}
+            <div id="emptyState" style="display: none; text-align: center; padding: 48px 20px; color: var(--text-muted);">
+                <p style="font-size: 16px; font-weight: 600; margin-bottom: 12px;">Không tìm thấy bài viết phù hợp với bộ lọc hiện tại.</p>
+                <button type="button" class="view-btn active" onclick="resetAllFilters()">Đặt lại bộ lọc</button>
+            </div>
         </main>
 
         <!-- FOOTER -->
@@ -1825,8 +1856,8 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
     </div>
 
     <!-- FLOATING BACK TO TOP -->
-    <button class="back-to-top" id="backToTopBtn" onclick="scrollToTop()" title="Lên đầu trang">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="18 15 12 9 6 15"></polyline></svg>
+    <button type="button" class="back-to-top" id="backToTopBtn" aria-label="Lên đầu trang" onclick="scrollToTop()" title="Lên đầu trang">
+        <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="18 15 12 9 6 15"></polyline></svg>
     </button>
 
     <!-- TOAST NOTIFICATION -->
@@ -1856,6 +1887,9 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
         let currentCategory = "all";
         let isFeaturedOnly = true;
         let isListView = false;
+        const expandedCategories = new Set();
+        let searchTimer = null;
+        let toastTimer = null;
 
         // Theme Toggle
         function toggleTheme() {{
@@ -1920,23 +1954,27 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             }}
         }})();
 
-        // Search Input Handling
+        // Search Input Handling (Debounce 150ms)
         function handleSearch(val) {{
-            currentSearch = (val || "").trim().toLowerCase();
             const clearBtn = document.getElementById('searchClearBtn');
-            if (currentSearch.length > 0) {{
-                clearBtn.classList.add('active');
-            }} else {{
-                clearBtn.classList.remove('active');
+            const trimmed = (val || "").trim().toLowerCase();
+            if (clearBtn) {{
+                clearBtn.classList.toggle('active', trimmed.length > 0);
             }}
-            applyFilters();
+            clearTimeout(searchTimer);
+            searchTimer = setTimeout(() => {{
+                currentSearch = trimmed;
+                applyFilters();
+            }}, 150);
         }}
 
         function clearSearch() {{
+            clearTimeout(searchTimer);
             const input = document.getElementById('searchInput');
-            input.value = "";
+            if (input) input.value = "";
             currentSearch = "";
-            document.getElementById('searchClearBtn').classList.remove('active');
+            const clearBtn = document.getElementById('searchClearBtn');
+            if (clearBtn) clearBtn.classList.remove('active');
             applyFilters();
         }}
 
@@ -1962,6 +2000,7 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
         function toggleFeaturedOnly(btn) {{
             isFeaturedOnly = !isFeaturedOnly;
             if (isFeaturedOnly) {{
+                expandedCategories.clear();
                 btn.classList.add('active');
                 btn.textContent = '⭐ Tin tiêu biểu';
             }} else {{
@@ -1971,16 +2010,34 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             applyFilters();
         }}
 
-        // Expand all in single category
+        // Chỉ mở rộng đúng chuyên mục được bấm
         function showAllInCategory(catName, btn) {{
-            isFeaturedOnly = false;
+            expandedCategories.add(catName);
+            applyFilters();
+            showToast(`Đã mở rộng toàn bộ tin mục "${{catName}}"`);
+        }}
+
+        // Đặt lại bộ lọc cho Empty State
+        function resetAllFilters() {{
+            clearTimeout(searchTimer);
+            currentSearch = "";
+            currentSource = "all";
+            currentCategory = "all";
+            isFeaturedOnly = true;
+            expandedCategories.clear();
+
+            const input = document.getElementById('searchInput');
+            if (input) input.value = "";
+            const clearBtn = document.getElementById('searchClearBtn');
+            if (clearBtn) clearBtn.classList.remove('active');
+            document.querySelectorAll('.source-btn').forEach((b, i) => b.classList.toggle('active', i === 0));
+            document.querySelectorAll('.filter-pill').forEach((p, i) => p.classList.toggle('active', i === 0));
             const featBtn = document.getElementById('btnFeaturedOnly');
             if (featBtn) {{
-                featBtn.classList.remove('active');
-                featBtn.textContent = '📋 Toàn bộ tin';
+                featBtn.classList.add('active');
+                featBtn.textContent = '⭐ Tin tiêu biểu';
             }}
             applyFilters();
-            showToast("Đã mở rộng hiển thị toàn bộ bài viết");
         }}
 
         // Toggle View Mode (Grid vs List)
@@ -2020,8 +2077,9 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
                 const matchSrc = (currentSource === 'all' || src === currentSource);
                 // Category match
                 const matchCat = (currentCategory === 'all' || cat === currentCategory);
-                // Featured match
-                const matchFeat = (!isFeaturedOnly || feat);
+                // Khi đang tìm kiếm (currentSearch !== ""), tự động tìm trên toàn bộ bài viết;
+                // nếu chuyên mục nằm trong expandedCategories, hiển thị đủ bài của chuyên mục đó
+                const matchFeat = (!isFeaturedOnly || Boolean(currentSearch) || expandedCategories.has(cat) || feat);
                 // Search match
                 const matchSearch = (!currentSearch || title.includes(currentSearch) || summary.includes(currentSearch));
 
@@ -2047,18 +2105,20 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
                 }}
                 const expandBar = sec.querySelector('.section-expand-bar');
                 if (expandBar) {{
-                    if (!isFeaturedOnly || currentSearch) {{
-                        expandBar.style.display = 'none';
-                    }} else {{
-                        expandBar.style.display = '';
-                    }}
+                    expandBar.style.display = (!isFeaturedOnly || currentSearch || expandedCategories.has(cat)) ? 'none' : '';
                 }}
             }});
+
+            // Hiển thị Empty State khi visibleCount === 0
+            const emptyEl = document.getElementById('emptyState');
+            if (emptyEl) {{
+                emptyEl.style.display = visibleCount === 0 ? 'block' : 'none';
+            }}
 
             // Cập nhật text trạng thái
             const statsEl = document.getElementById('filterStats');
             const total = {total_articles};
-            if (isFeaturedOnly && !currentSearch && currentSource === 'all' && currentCategory === 'all') {{
+            if (isFeaturedOnly && expandedCategories.size === 0 && !currentSearch && currentSource === 'all' && currentCategory === 'all') {{
                 statsEl.innerHTML = `Đang hiển thị tin tiêu biểu <strong>${{visibleCount}}</strong> / ${{total}} bài viết`;
             }} else if (visibleCount === total) {{
                 statsEl.innerHTML = `Đang hiển thị toàn bộ <strong>${{total}}</strong> bài viết`;
@@ -2084,25 +2144,23 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             }});
         }}
 
-        // Toast Feedback
+        // Toast Feedback (hủy timer cũ tránh tắt sớm khi bấm liên tiếp)
         function showToast(msg) {{
             const toast = document.getElementById('toastBox');
             document.getElementById('toastMsg').textContent = msg;
             toast.classList.add('show');
-            setTimeout(() => {{
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => {{
                 toast.classList.remove('show');
             }}, 2400);
         }}
 
-        // Back to top
-        window.addEventListener('scroll', () => {{
+        // Đồng bộ nút Back-to-Top cả lúc load và lúc cuộn
+        function syncBackToTop() {{
             const btn = document.getElementById('backToTopBtn');
-            if (window.scrollY > 300) {{
-                btn.classList.add('show');
-            }} else {{
-                btn.classList.remove('show');
-            }}
-        }});
+            if (btn) btn.classList.toggle('show', window.scrollY > 300);
+        }}
+        window.addEventListener('scroll', syncBackToTop, {{ passive: true }});
 
         function scrollToTop() {{
             window.scrollTo({{ top: 0, behavior: 'smooth' }});
@@ -2146,8 +2204,9 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             }}
         }}
 
-        // Áp dụng bộ lọc ban đầu khi tải trang
+        // Áp dụng bộ lọc và đồng bộ Back-to-Top khi tải trang
         document.addEventListener('DOMContentLoaded', () => {{
+            syncBackToTop();
             applyFilters();
         }});
     </script>
