@@ -13,11 +13,13 @@ tùy chọn ("low" | "medium", mặc định "medium"):
 import os
 import sys
 import json
+import time
 import urllib.request
 import urllib.error
 from datetime import datetime
 
 DEFAULT_MODEL = "gemini-4-hydrogen"
+FALLBACK_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_THINKING_LEVEL = "medium"
 VALID_THINKING_LEVELS = ("low", "medium")
 INTERACTIONS_REST_URL = "https://generativelanguage.googleapis.com/v1/interactions"
@@ -25,6 +27,7 @@ INTERACTIONS_REST_URL = "https://generativelanguage.googleapis.com/v1/interactio
 # Giới hạn số bài đưa vào prompt để giữ gọn token, phản hồi nhanh và nhẹ RAM (< 100 MB)
 MAX_ARTICLES_FOR_AI = 120
 DEFAULT_TIMEOUT_SEC = 300
+RETRY_DELAYS_SEC = (10, 25)
 
 
 def load_dotenv_file(env_path=None):
@@ -297,6 +300,35 @@ def _select_transport():
     return "rest"
 
 
+def _is_retryable_error(err):
+    """Kiểm tra lỗi tạm thời nên thử lại (503 high demand, 429 rate limit, timeout)."""
+    msg = f"{type(err).__name__}: {err}".lower()
+    retry_signals = (
+        "503",
+        "429",
+        "service_unavailable",
+        "high demand",
+        "temporarily unavailable",
+        "overloaded",
+        "timeout",
+        "timed out",
+    )
+    return any(sig in msg for sig in retry_signals)
+
+
+def _invoke_once(transport, api_key, model_name, thinking_level, system_instruction, user_prompt, schema, timeout_sec):
+    """Gọi 1 lượt Gemini qua SDK hoặc REST."""
+    if transport == "sdk":
+        return _call_gemini_sdk(
+            api_key, model_name, thinking_level,
+            system_instruction, user_prompt, schema, timeout_sec=timeout_sec
+        )
+    return _call_gemini_rest(
+        api_key, model_name, thinking_level,
+        system_instruction, user_prompt, schema, timeout_sec=timeout_sec
+    )
+
+
 def analyze_articles_with_gemini(
     articles,
     categories,
@@ -324,6 +356,7 @@ def analyze_articles_with_gemini(
         return articles, None
 
     chosen_model = (model or os.environ.get("GEMINI_MODEL") or DEFAULT_MODEL).strip()
+    fallback_model = (os.environ.get("GEMINI_FALLBACK_MODEL") or FALLBACK_MODEL).strip()
     chosen_thinking = (thinking_level or os.environ.get("GEMINI_THINKING_LEVEL") or DEFAULT_THINKING_LEVEL).strip().lower()
     if chosen_thinking not in VALID_THINKING_LEVELS:
         chosen_thinking = DEFAULT_THINKING_LEVEL
@@ -357,37 +390,67 @@ def analyze_articles_with_gemini(
         + json.dumps(compact_articles, ensure_ascii=False)
     )
 
+    raw_text = ""
+    active_model = chosen_model
+    active_thinking = chosen_thinking
+    last_err = None
+
     try:
-        if transport == "sdk":
+        # 1. Thử trên model chính (có retry khi gặp 503/429/timeout)
+        total_attempts = 1 + len(RETRY_DELAYS_SEC)
+        for attempt in range(1, total_attempts + 1):
             try:
-                raw_text = _call_gemini_sdk(
-                    api_key, chosen_model, chosen_thinking,
-                    system_instruction, user_prompt, schema, timeout_sec=timeout_sec
+                raw_text = _invoke_once(
+                    transport, api_key, active_model, active_thinking,
+                    system_instruction, user_prompt, schema, timeout_sec
                 )
-            except Exception as sdk_err:
-                fallback_thinking = "low" if ("timeout" in type(sdk_err).__name__.lower() or "timed out" in str(sdk_err).lower()) else chosen_thinking
-                print(
-                    f"[!] Lỗi khi gọi google-genai SDK ({type(sdk_err).__name__}: {sdk_err}) -> "
-                    f"Thử fallback sang REST API (thinking_level={fallback_thinking})..."
-                )
-                transport = "rest-fallback"
-                chosen_thinking = fallback_thinking
-                raw_text = _call_gemini_rest(
-                    api_key, chosen_model, chosen_thinking,
-                    system_instruction, user_prompt, schema, timeout_sec=timeout_sec
-                )
-        else:
-            raw_text = _call_gemini_rest(
-                api_key, chosen_model, chosen_thinking,
-                system_instruction, user_prompt, schema, timeout_sec=timeout_sec
+                if raw_text:
+                    break
+            except Exception as err:
+                last_err = err
+                err_msg = f"{type(err).__name__}: {err}"
+                if "timeout" in err_msg.lower() or "timed out" in err_msg.lower():
+                    active_thinking = "low"
+                if attempt < total_attempts and _is_retryable_error(err):
+                    delay = RETRY_DELAYS_SEC[attempt - 1]
+                    print(
+                        f"[!] {active_model} gặp lỗi tạm thời (lần {attempt}/{total_attempts}: {err_msg}) "
+                        f"-> Đợi {delay}s rồi thử lại (thinking_level={active_thinking})..."
+                    )
+                    time.sleep(delay)
+                elif transport == "sdk" and not _is_retryable_error(err):
+                    # Lỗi SDK cục bộ không phải 503/429 -> thử fallback sang REST 1 lần
+                    print(f"[!] Lỗi SDK ({err_msg}) -> Thử fallback sang REST API...")
+                    transport = "rest-fallback"
+                    raw_text = _invoke_once(
+                        "rest", api_key, active_model, active_thinking,
+                        system_instruction, user_prompt, schema, timeout_sec
+                    )
+                    break
+                else:
+                    print(f"[!] {active_model} thất bại sau {attempt} lần thử ({err_msg}).")
+                    break
+
+        # 2. Nếu model chính vẫn quá tải 503/429/timeout -> thử model dự phòng (gemini-3.5-flash-lite)
+        if not raw_text and fallback_model and fallback_model != chosen_model and last_err and _is_retryable_error(last_err):
+            print(f"[*] Tự động chuyển sang model dự phòng '{fallback_model}' (thinking_level=low)...")
+            active_model = fallback_model
+            active_thinking = "low"
+            raw_text = _invoke_once(
+                transport if transport in ("sdk", "rest") else "rest",
+                api_key, active_model, active_thinking,
+                system_instruction, user_prompt, schema, timeout_sec
             )
 
         if not raw_text:
-            raise ValueError("Phản hồi từ Gemini trống.")
+            raise last_err if last_err else ValueError("Phản hồi từ Gemini trống.")
 
         parsed = json.loads(_strip_json_fences(raw_text))
         if not isinstance(parsed, dict):
             raise ValueError("Dữ liệu JSON từ Gemini không phải object.")
+
+        chosen_model = active_model
+        chosen_thinking = active_thinking
 
     except Exception as e:
         print(f"[!] Phân tích Gemini gặp lỗi ({type(e).__name__}: {e}) -> Fallback về Dashboard tiêu chuẩn.")
