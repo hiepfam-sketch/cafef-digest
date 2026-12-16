@@ -1,30 +1,39 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Gemini Analyzer for Financial & Investment Daily Digest (CafeF & Báo Đầu Tư)
-Tích hợp mô hình gemini-4-hydrogen (Interactions API) với mức thinking_level
-tùy chọn ("low" | "medium", mặc định "medium"):
-- Python >= 3.10 có cài `google-genai`: dùng SDK `client.interactions.create`
-- Python < 3.10 (Windows cũ) hoặc chưa cài SDK: tự động gọi REST API bằng `urllib.request`
-- Fallback an toàn: thiếu GEMINI_API_KEY hoặc lỗi API sẽ trả về None để pipeline
-  vẫn xuất Dashboard HTML bình thường không bị gián đoạn.
+Gemini Analyzer (Lightweight Editorial Mode) for CafeF & Báo Đầu Tư Digest
+Tối ưu tốc độ & độ ổn định cho HP t520 (< 100 MB RAM):
+- Python thuần tự lọc tin trùng giữa 2 báo (~0.05s, 0 token).
+- Gemini (`gemini-4-hydrogen`, mặc định `thinking_level="low"`, hỗ trợ `"medium"`)
+  chỉ đọc ~50 tiêu đề nổi bật cân bằng 7 trụ cột & 2 báo để tập trung làm 3 việc
+  giá trị nhất: Tóm tắt điều hành, Top 5-8 tin quan trọng nhất, Nhận định nhóm ngành.
+- Python >= 3.10 có `google-genai`: dùng SDK `client.interactions.create`.
+- Python < 3.10 hoặc chưa cài SDK: tự gọi REST API bằng `urllib.request`.
+- Tự động retry khi gặp lỗi 503/429/timeout và chuyển sang model dự phòng
+  `gemini-3.5-flash-lite` nếu model chính quá tải; fallback an toàn về Dashboard
+  tiêu chuẩn nếu thiếu GEMINI_API_KEY hoặc lỗi mạng.
 """
 
 import os
+import re
 import sys
 import json
+import time
 import urllib.request
 import urllib.error
+from difflib import SequenceMatcher
 from datetime import datetime
 
 DEFAULT_MODEL = "gemini-4-hydrogen"
-DEFAULT_THINKING_LEVEL = "medium"
+FALLBACK_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_THINKING_LEVEL = "low"
 VALID_THINKING_LEVELS = ("low", "medium")
 INTERACTIONS_REST_URL = "https://generativelanguage.googleapis.com/v1/interactions"
 
-# Giới hạn số bài đưa vào prompt để giữ gọn token, phản hồi nhanh và nhẹ RAM (< 100 MB)
-MAX_ARTICLES_FOR_AI = 120
-DEFAULT_TIMEOUT_SEC = 300
+# Chỉ gửi ~50 tiêu đề nổi bật cân bằng 7 trụ cột để giảm >75% token và phản hồi trong ~5-15 giây
+MAX_ARTICLES_FOR_AI = 50
+DEFAULT_TIMEOUT_SEC = 180
+RETRY_DELAYS_SEC = (10, 25)
 
 
 def load_dotenv_file(env_path=None):
@@ -54,19 +63,88 @@ def load_dotenv_file(env_path=None):
         return False
 
 
+def _normalize_title(title):
+    """Chuẩn hóa tiêu đề để so sánh trùng lặp nhanh bằng Python."""
+    text = (title or "").lower().strip()
+    text = re.sub(r"[^\w\s]", " ", text, flags=re.UNICODE)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
+
+
+def _titles_are_duplicate(norm_a, words_a, norm_b, words_b):
+    """Kiểm tra 2 tiêu đề có nói về cùng một tin/sự kiện trùng lặp hay không."""
+    if not norm_a or not norm_b:
+        return False
+    if norm_a == norm_b:
+        return True
+    if not words_a or not words_b:
+        return False
+
+    # Lọc nhanh bằng Jaccard trên tập từ
+    inter = len(words_a & words_b)
+    union = len(words_a | words_b)
+    jaccard = inter / union if union else 0.0
+    if jaccard >= 0.68:
+        return True
+    if jaccard < 0.35:
+        return False
+
+    # Kiểm tra sâu hơn bằng SequenceMatcher cho các trường hợp gần giống
+    ratio = SequenceMatcher(None, norm_a, norm_b).ratio()
+    return ratio >= 0.78
+
+
+def deduplicate_articles_local(articles):
+    """
+    Lọc tin trùng tiêu đề giữa CafeF & Báo Đầu Tư bằng Python thuần (~0.05s, 0 token).
+    Ưu tiên giữ bản có phần tóm tắt (summary) đầy đủ hơn.
+    Trả về tuple `(deduped_articles, removed_count)`.
+    """
+    if not articles:
+        return articles, 0
+
+    kept = []
+    kept_meta = []  # (norm_title, word_set)
+    removed = 0
+
+    for art in articles:
+        norm = _normalize_title(art.get("title", ""))
+        words = set(w for w in norm.split() if len(w) > 1)
+
+        dup_pos = -1
+        for i, (k_norm, k_words) in enumerate(kept_meta):
+            if _titles_are_duplicate(norm, words, k_norm, k_words):
+                dup_pos = i
+                break
+
+        if dup_pos >= 0:
+            removed += 1
+            # Giữ bản nào có summary đầy đủ hơn
+            existing_sum = (kept[dup_pos].get("summary") or "").strip()
+            new_sum = (art.get("summary") or "").strip()
+            if len(new_sum) > len(existing_sum) + 20:
+                kept[dup_pos] = art
+                kept_meta[dup_pos] = (norm, words)
+        else:
+            kept.append(art)
+            kept_meta.append((norm, words))
+
+    return kept, removed
+
+
 def _build_response_schema(categories):
-    """JSON Schema cho output có cấu trúc từ Gemini Interactions API."""
+    """JSON Schema gọn nhẹ — Gemini chỉ làm đúng 3 việc biên tập giá trị nhất."""
     return {
         "type": "object",
         "properties": {
             "executive_summary": {
                 "type": "string",
-                "description": "Đoạn tóm tắt điều hành súc tích (3-5 câu tiếng Việt) khái quát bức tranh kinh tế, tài chính, chứng khoán và đầu tư 24h qua."
+                "description": "Đoạn tóm tắt điều hành súc tích (3-4 câu tiếng Việt) khái quát bức tranh kinh tế, tài chính, chứng khoán và đầu tư 24h qua."
             },
             "key_takeaways": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "3 đến 5 gạch đầu dòng điểm nhấn quan trọng nhất trong ngày, mỗi ý 1 câu ngắn gọn, có số liệu nếu bài gốc có."
+                "description": "3 đến 5 gạch đầu dòng điểm nhấn quan trọng nhất trong ngày, mỗi ý 1 câu ngắn gọn."
             },
             "top_stories": {
                 "type": "array",
@@ -75,34 +153,14 @@ def _build_response_schema(categories):
                     "type": "object",
                     "properties": {
                         "id": {"type": "integer", "description": "ID số nguyên của bài viết từ danh sách đầu vào."},
-                        "reason": {"type": "string", "description": "Lý do ngắn gọn (1 câu) giải thích vì sao tin này quan trọng với nhà đầu tư / doanh nghiệp."}
+                        "reason": {"type": "string", "description": "Lý do ngắn gọn (1 câu) vì sao tin này quan trọng với nhà đầu tư / doanh nghiệp."}
                     },
                     "required": ["id", "reason"]
                 }
             },
-            "duplicate_ids": {
-                "type": "array",
-                "items": {"type": "integer"},
-                "description": "Danh sách ID các bài viết bị trùng lặp sự kiện giữa CafeF và Báo Đầu Tư (hoặc trùng trong cùng 1 báo). Chỉ liệt kê ID của bản trùng cần ẩn đi, luôn giữ lại 1 bản tốt/đầy đủ nhất."
-            },
-            "category_overrides": {
-                "type": "array",
-                "description": "Chỉ liệt kê các bài viết hiện đang bị phân loại sai trụ cột và cần chuyển sang đúng 1 trong 7 trụ cột chuẩn.",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "id": {"type": "integer"},
-                        "category": {
-                            "type": "string",
-                            "enum": list(categories)
-                        }
-                    },
-                    "required": ["id", "category"]
-                }
-            },
             "sector_insights": {
                 "type": "array",
-                "description": "Nhận định ngắn (1-2 câu) cho từng nhóm ngành/trụ cột có bài viết nổi bật.",
+                "description": "Nhận định ngắn (1 câu) cho từng nhóm ngành/trụ cột có tin nổi bật.",
                 "items": {
                     "type": "object",
                     "properties": {
@@ -112,7 +170,7 @@ def _build_response_schema(categories):
                         },
                         "insight": {
                             "type": "string",
-                            "description": "Nhận định ngắn gọn (1-2 câu) phản ánh diễn biến thực tế trong 24h qua của nhóm ngành này."
+                            "description": "Nhận định ngắn gọn (1 câu) phản ánh diễn biến thực tế trong 24h qua của nhóm ngành này."
                         }
                     },
                     "required": ["category", "insight"]
@@ -123,56 +181,67 @@ def _build_response_schema(categories):
             "executive_summary",
             "key_takeaways",
             "top_stories",
-            "duplicate_ids",
-            "category_overrides",
             "sector_insights"
         ]
     }
 
 
-def _select_balanced_indices(articles, max_count=MAX_ARTICLES_FOR_AI):
-    """Chọn tối đa max_count bài mới nhất cân bằng giữa CafeF và Báo Đầu Tư, giữ nguyên index gốc."""
+def _select_representative_indices(articles, categories, max_count=MAX_ARTICLES_FOR_AI):
+    """
+    Chọn tối đa ~50 bài tiêu biểu cân bằng đều trên cả 7 trụ cột và xen kẽ 2 báo
+    (CafeF & Báo Đầu Tư), giữ nguyên index gốc trong mảng `articles`.
+    """
     if len(articles) <= max_count:
         return list(range(len(articles)))
 
-    cafef_idx = [i for i, a in enumerate(articles) if a.get("source") == "CafeF"]
-    bdt_idx = [i for i, a in enumerate(articles) if a.get("source") != "CafeF"]
+    # Gom index theo từng trụ cột, trong mỗi trụ cột xen kẽ CafeF và Báo Đầu Tư
+    buckets = []
+    for cat in categories:
+        cat_cafef = [i for i, a in enumerate(articles) if a.get("std_category") == cat and a.get("source") == "CafeF"]
+        cat_bdt = [i for i, a in enumerate(articles) if a.get("std_category") == cat and a.get("source") != "CafeF"]
+        interleaved = []
+        max_len = max(len(cat_cafef), len(cat_bdt))
+        for k in range(max_len):
+            if k < len(cat_cafef):
+                interleaved.append(cat_cafef[k])
+            if k < len(cat_bdt):
+                interleaved.append(cat_bdt[k])
+        if interleaved:
+            buckets.append(interleaved)
 
-    bdt_quota = min(len(bdt_idx), max(40, max_count // 3))
-    cafef_quota = min(len(cafef_idx), max_count - bdt_quota)
-    # Nếu CafeF ít hơn quota, bù thêm cho Báo Đầu Tư
-    if cafef_quota + bdt_quota < max_count:
-        bdt_quota = min(len(bdt_idx), max_count - cafef_quota)
+    # Round-robin lấy đều từng trụ cột cho tới khi đủ max_count
+    selected = []
+    selected_set = set()
+    round_idx = 0
+    while len(selected) < max_count:
+        added_in_round = False
+        for b in buckets:
+            if round_idx < len(b):
+                idx = b[round_idx]
+                if idx not in selected_set:
+                    selected.append(idx)
+                    selected_set.add(idx)
+                    added_in_round = True
+                    if len(selected) >= max_count:
+                        break
+        if not added_in_round:
+            break
+        round_idx += 1
 
-    selected = sorted(cafef_idx[:cafef_quota] + bdt_idx[:bdt_quota])
-    return selected
+    return sorted(selected)
 
 
-def _build_compact_articles_payload(articles):
-    """Tạo danh sách gọn nhẹ để gửi Gemini, tiết kiệm token và rút ngắn thời gian phản hồi."""
-    selected_indices = _select_balanced_indices(articles, MAX_ARTICLES_FOR_AI)
+def _build_lightweight_headlines_payload(articles, categories):
+    """Chỉ gửi ID, nguồn, trụ cột và tiêu đề của ~50 bài nổi bật (không gửi summary dài)."""
+    selected_indices = _select_representative_indices(articles, categories, MAX_ARTICLES_FOR_AI)
     compact = []
     for idx in selected_indices:
         art = articles[idx]
-        pub_val = art.get("pub_date")
-        if isinstance(pub_val, datetime):
-            pub_str = pub_val.strftime("%H:%M %d/%m")
-        elif pub_val:
-            pub_str = str(pub_val)[:16]
-        else:
-            pub_str = ""
-
-        summary = (art.get("summary") or "").strip()
-        if len(summary) > 140:
-            summary = summary[:137].rstrip() + "..."
-
         compact.append({
             "id": idx,
-            "source": art.get("source", ""),
+            "src": "CF" if art.get("source") == "CafeF" else "BDT",
             "cat": art.get("std_category", ""),
-            "time": pub_str,
             "title": (art.get("title") or "").strip(),
-            "summary": summary
         })
     return compact
 
@@ -182,7 +251,6 @@ def _extract_text_from_rest_response(resp_json):
     if not isinstance(resp_json, dict):
         return ""
 
-    # Schema mới: steps[] -> type == "model_output" -> content[] -> type == "text"
     steps = resp_json.get("steps")
     if isinstance(steps, list):
         texts = []
@@ -194,7 +262,6 @@ def _extract_text_from_rest_response(resp_json):
         if texts:
             return "".join(texts).strip()
 
-    # Dự phòng nếu API trả về outputs[]
     outputs = resp_json.get("outputs")
     if isinstance(outputs, list):
         texts = []
@@ -256,7 +323,7 @@ def _call_gemini_rest(api_key, model, thinking_level, system_instruction, user_p
         headers={
             "Content-Type": "application/json; charset=utf-8",
             "x-goog-api-key": api_key,
-            "User-Agent": "cafef-digest/2.0",
+            "User-Agent": "cafef-digest/2.1",
         },
     )
     try:
@@ -297,6 +364,35 @@ def _select_transport():
     return "rest"
 
 
+def _is_retryable_error(err):
+    """Kiểm tra lỗi tạm thời nên thử lại (503 high demand, 429 rate limit, timeout)."""
+    msg = f"{type(err).__name__}: {err}".lower()
+    retry_signals = (
+        "503",
+        "429",
+        "service_unavailable",
+        "high demand",
+        "temporarily unavailable",
+        "overloaded",
+        "timeout",
+        "timed out",
+    )
+    return any(sig in msg for sig in retry_signals)
+
+
+def _invoke_once(transport, api_key, model_name, thinking_level, system_instruction, user_prompt, schema, timeout_sec):
+    """Gọi 1 lượt Gemini qua SDK hoặc REST."""
+    if transport == "sdk":
+        return _call_gemini_sdk(
+            api_key, model_name, thinking_level,
+            system_instruction, user_prompt, schema, timeout_sec=timeout_sec
+        )
+    return _call_gemini_rest(
+        api_key, model_name, thinking_level,
+        system_instruction, user_prompt, schema, timeout_sec=timeout_sec
+    )
+
+
 def analyze_articles_with_gemini(
     articles,
     categories,
@@ -305,118 +401,123 @@ def analyze_articles_with_gemini(
     timeout_sec=DEFAULT_TIMEOUT_SEC,
 ):
     """
-    Phân tích danh sách bài viết bằng Gemini (`gemini-4-hydrogen`).
-
-    Trả về tuple `(processed_articles, ai_analysis)`:
-    - Nếu thành công: `processed_articles` đã được lọc trùng và chuẩn hóa 7 trụ cột;
-      `ai_analysis` là dict chứa `executive_summary`, `key_takeaways`, `top_stories`
-      (đã ánh xạ link gốc từ crawler), `sector_insights`, và metadata.
-    - Nếu thiếu GEMINI_API_KEY hoặc có lỗi: trả về `(articles, None)` để fallback an toàn.
+    1. Lọc tin trùng tiêu đề bằng Python thuần (~0.05s, 0 token).
+    2. Gửi ~50 tiêu đề nổi bật cân bằng 7 trụ cột cho Gemini (`gemini-4-hydrogen`,
+       mặc định `thinking_level="low"`) để viết Tóm tắt điều hành, chọn Top tin
+       quan trọng nhất (giữ nguyên link gốc) và nhận định ngắn theo nhóm ngành.
+    3. Fallback an toàn nếu thiếu GEMINI_API_KEY hoặc lỗi API.
     """
     if not articles:
         return articles, None
 
     load_dotenv_file()
 
+    # Bước 1: Python tự lọc tin trùng trước (nhanh, chính xác, 0 token)
+    original_count = len(articles)
+    deduped_articles, local_dups_removed = deduplicate_articles_local(articles)
+    if local_dups_removed > 0:
+        print(f"[✓] Python đã tự lọc {local_dups_removed} tin trùng tiêu đề ({original_count} -> {len(deduped_articles)} bài).")
+
     api_key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
     if not api_key:
         print("[*] Không tìm thấy GEMINI_API_KEY -> Bỏ qua bước phân tích AI, xuất Dashboard chế độ tiêu chuẩn.")
-        return articles, None
+        return deduped_articles, None
 
     chosen_model = (model or os.environ.get("GEMINI_MODEL") or DEFAULT_MODEL).strip()
+    fallback_model = (os.environ.get("GEMINI_FALLBACK_MODEL") or FALLBACK_MODEL).strip()
     chosen_thinking = (thinking_level or os.environ.get("GEMINI_THINKING_LEVEL") or DEFAULT_THINKING_LEVEL).strip().lower()
     if chosen_thinking not in VALID_THINKING_LEVELS:
         chosen_thinking = DEFAULT_THINKING_LEVEL
 
     transport = _select_transport()
-    compact_articles = _build_compact_articles_payload(articles)
-    print(f"[*] Đang phân tích {len(compact_articles)}/{len(articles)} bài viết bằng {chosen_model} "
+    category_list = list(categories)
+    compact_articles = _build_lightweight_headlines_payload(deduped_articles, category_list)
+    print(f"[*] Đang tóm tắt {len(compact_articles)}/{len(deduped_articles)} tiêu đề nổi bật bằng {chosen_model} "
           f"(thinking_level={chosen_thinking}, mode={transport}, timeout={timeout_sec}s)...")
 
-    category_list = list(categories)
     schema = _build_response_schema(category_list)
 
     system_instruction = (
         "Bạn là biên tập viên cao cấp phụ trách bản tin kinh tế - tài chính - chứng khoán - đầu tư Việt Nam. "
-        "Chỉ dựa trên danh sách tin tức được cung cấp, KHÔNG bịa số liệu hay sự kiện ngoài danh sách. "
-        "Viết tiếng Việt chuẩn mực, súc tích, khách quan, đi thẳng vào trọng tâm cho nhà đầu tư và lãnh đạo doanh nghiệp."
+        "Chỉ dựa trên danh sách tiêu đề được cung cấp, KHÔNG bịa số liệu hay sự kiện ngoài danh sách. "
+        "Viết tiếng Việt súc tích, khách quan, đi thẳng vào trọng tâm cho nhà đầu tư và lãnh đạo doanh nghiệp."
     )
 
     user_prompt = (
-        "Hãy phân tích danh sách tin tức 24 giờ qua từ CafeF và Báo Đầu Tư dưới đây và trả về JSON đúng schema:\n"
-        "1. Lọc tin trùng (`duplicate_ids`): phát hiện các bài nói về CÙNG MỘT SỰ KIỆN giữa CafeF và Báo Đầu Tư "
-        "(hoặc trùng lặp trong cùng báo). Chỉ đưa ID của bản trùng cần bỏ vào `duplicate_ids`, luôn giữ lại 1 bản rõ/đầy đủ nhất.\n"
-        "2. Chuẩn hóa phân loại (`category_overrides`): chỉ liệt kê các bài hiện phân loại chưa đúng trụ cột, "
-        "chuyển về đúng 1 trong 7 trụ cột sau:\n"
-        + "\n".join(f"   - {c}" for c in category_list) + "\n"
-        "3. Viết `executive_summary` (3-5 câu) và `key_takeaways` (3-5 ý ngắn gọn, súc tích).\n"
-        "4. Chọn 5-8 tin quan trọng nhất (`top_stories`) theo `id` gốc kèm `reason` (1 câu ngắn). "
-        "KHÔNG chọn các ID đã nằm trong `duplicate_ids`.\n"
-        "5. Viết `sector_insights` (1-2 câu nhận định thực tế) cho từng trụ cột có tin nổi bật.\n\n"
-        "Danh sách bài viết (JSON):\n"
+        "Dựa trên danh sách tiêu đề tin tức 24 giờ qua (CF=CafeF, BDT=Báo Đầu Tư), hãy trả về JSON ngắn gọn:\n"
+        "1. `executive_summary`: 3-4 câu tổng quan diễn biến kinh tế - tài chính - đầu tư nổi bật.\n"
+        "2. `key_takeaways`: 3-5 gạch đầu dòng điểm nhấn chính (mỗi ý 1 câu ngắn).\n"
+        "3. `top_stories`: chọn 5-8 tin quan trọng nhất theo `id` gốc kèm `reason` (1 câu ngắn vì sao đáng chú ý).\n"
+        "4. `sector_insights`: nhận định 1 câu thực tế cho mỗi trụ cột có tin nổi bật.\n\n"
+        "Danh sách tiêu đề (JSON):\n"
         + json.dumps(compact_articles, ensure_ascii=False)
     )
 
+    raw_text = ""
+    active_model = chosen_model
+    active_thinking = chosen_thinking
+    last_err = None
+
     try:
-        if transport == "sdk":
+        total_attempts = 1 + len(RETRY_DELAYS_SEC)
+        for attempt in range(1, total_attempts + 1):
             try:
-                raw_text = _call_gemini_sdk(
-                    api_key, chosen_model, chosen_thinking,
-                    system_instruction, user_prompt, schema, timeout_sec=timeout_sec
+                raw_text = _invoke_once(
+                    transport, api_key, active_model, active_thinking,
+                    system_instruction, user_prompt, schema, timeout_sec
                 )
-            except Exception as sdk_err:
-                fallback_thinking = "low" if ("timeout" in type(sdk_err).__name__.lower() or "timed out" in str(sdk_err).lower()) else chosen_thinking
-                print(
-                    f"[!] Lỗi khi gọi google-genai SDK ({type(sdk_err).__name__}: {sdk_err}) -> "
-                    f"Thử fallback sang REST API (thinking_level={fallback_thinking})..."
-                )
-                transport = "rest-fallback"
-                chosen_thinking = fallback_thinking
-                raw_text = _call_gemini_rest(
-                    api_key, chosen_model, chosen_thinking,
-                    system_instruction, user_prompt, schema, timeout_sec=timeout_sec
-                )
-        else:
-            raw_text = _call_gemini_rest(
-                api_key, chosen_model, chosen_thinking,
-                system_instruction, user_prompt, schema, timeout_sec=timeout_sec
+                if raw_text:
+                    break
+            except Exception as err:
+                last_err = err
+                err_msg = f"{type(err).__name__}: {err}"
+                if "timeout" in err_msg.lower() or "timed out" in err_msg.lower():
+                    active_thinking = "low"
+                if attempt < total_attempts and _is_retryable_error(err):
+                    delay = RETRY_DELAYS_SEC[attempt - 1]
+                    print(
+                        f"[!] {active_model} gặp lỗi tạm thời (lần {attempt}/{total_attempts}: {err_msg}) "
+                        f"-> Đợi {delay}s rồi thử lại (thinking_level={active_thinking})..."
+                    )
+                    time.sleep(delay)
+                elif transport == "sdk" and not _is_retryable_error(err):
+                    print(f"[!] Lỗi SDK ({err_msg}) -> Thử fallback sang REST API...")
+                    transport = "rest-fallback"
+                    raw_text = _invoke_once(
+                        "rest", api_key, active_model, active_thinking,
+                        system_instruction, user_prompt, schema, timeout_sec
+                    )
+                    break
+                else:
+                    print(f"[!] {active_model} thất bại sau {attempt} lần thử ({err_msg}).")
+                    break
+
+        # Nếu model chính vẫn quá tải 503/429/timeout -> chuyển sang model dự phòng (gemini-3.5-flash-lite)
+        if not raw_text and fallback_model and fallback_model != chosen_model and last_err and _is_retryable_error(last_err):
+            print(f"[*] Tự động chuyển sang model dự phòng '{fallback_model}' (thinking_level=low)...")
+            active_model = fallback_model
+            active_thinking = "low"
+            raw_text = _invoke_once(
+                transport if transport in ("sdk", "rest") else "rest",
+                api_key, active_model, active_thinking,
+                system_instruction, user_prompt, schema, timeout_sec
             )
 
         if not raw_text:
-            raise ValueError("Phản hồi từ Gemini trống.")
+            raise last_err if last_err else ValueError("Phản hồi từ Gemini trống.")
 
         parsed = json.loads(_strip_json_fences(raw_text))
         if not isinstance(parsed, dict):
             raise ValueError("Dữ liệu JSON từ Gemini không phải object.")
 
+        chosen_model = active_model
+        chosen_thinking = active_thinking
+
     except Exception as e:
         print(f"[!] Phân tích Gemini gặp lỗi ({type(e).__name__}: {e}) -> Fallback về Dashboard tiêu chuẩn.")
-        return articles, None
+        return deduped_articles, None
 
-    # 1. Áp dụng chuẩn hóa phân loại vào 7 trụ cột
-    valid_cats = set(category_list)
-    override_count = 0
-    for ov in parsed.get("category_overrides") or []:
-        if not isinstance(ov, dict):
-            continue
-        idx = ov.get("id")
-        new_cat = ov.get("category")
-        if isinstance(idx, int) and 0 <= idx < len(articles) and new_cat in valid_cats:
-            if articles[idx].get("std_category") != new_cat:
-                articles[idx]["std_category"] = new_cat
-                override_count += 1
-
-    # 2. Áp dụng lọc tin trùng (có ngưỡng an toàn tránh xóa quá 50% tổng số bài)
-    raw_dup_ids = parsed.get("duplicate_ids") or []
-    dup_id_set = {
-        idx for idx in raw_dup_ids
-        if isinstance(idx, int) and 0 <= idx < len(articles)
-    }
-    if len(dup_id_set) > len(articles) * 0.5:
-        print(f"[!] Cảnh báo: Gemini đề xuất lọc {len(dup_id_set)}/{len(articles)} bài (>50%), bỏ qua lọc trùng để đảm bảo an toàn.")
-        dup_id_set = set()
-
-    # 3. Ánh xạ Top tin quan trọng nhất về đúng bài & link gốc
+    # Ánh xạ Top tin quan trọng nhất về đúng bài & link gốc
     top_stories = []
     seen_top_ids = set()
     for item in parsed.get("top_stories") or []:
@@ -424,9 +525,9 @@ def analyze_articles_with_gemini(
             continue
         idx = item.get("id")
         reason = (item.get("reason") or "").strip()
-        if isinstance(idx, int) and 0 <= idx < len(articles) and idx not in dup_id_set and idx not in seen_top_ids:
+        if isinstance(idx, int) and 0 <= idx < len(deduped_articles) and idx not in seen_top_ids:
             seen_top_ids.add(idx)
-            art = articles[idx]
+            art = deduped_articles[idx]
             pub_val = art.get("pub_date")
             if isinstance(pub_val, datetime):
                 pub_str = pub_val.strftime("%H:%M • %d/%m")
@@ -443,7 +544,8 @@ def analyze_articles_with_gemini(
                 "reason": reason,
             })
 
-    # 4. Ánh xạ nhận định theo nhóm ngành
+    # Ánh xạ nhận định theo nhóm ngành
+    valid_cats = set(category_list)
     sector_insights = {}
     for item in parsed.get("sector_insights") or []:
         if not isinstance(item, dict):
@@ -452,9 +554,6 @@ def analyze_articles_with_gemini(
         insight = (item.get("insight") or "").strip()
         if cat in valid_cats and insight:
             sector_insights[cat] = insight
-
-    # 5. Lọc danh sách bài viết sau khi bỏ tin trùng
-    deduped_articles = [art for i, art in enumerate(articles) if i not in dup_id_set]
 
     executive_summary = (parsed.get("executive_summary") or "").strip()
     key_takeaways = [
@@ -466,9 +565,9 @@ def analyze_articles_with_gemini(
         "model": chosen_model,
         "thinking_level": chosen_thinking,
         "transport": transport,
-        "original_count": len(articles),
-        "duplicates_removed": len(dup_id_set),
-        "categories_refined": override_count,
+        "original_count": original_count,
+        "duplicates_removed": local_dups_removed,
+        "categories_refined": 0,
         "executive_summary": executive_summary,
         "key_takeaways": key_takeaways,
         "top_stories": top_stories,
@@ -476,7 +575,7 @@ def analyze_articles_with_gemini(
     }
 
     print(
-        f"[✓] Gemini phân tích hoàn tất: lọc {len(dup_id_set)} tin trùng, "
-        f"chuẩn hóa lại {override_count} phân loại, chọn {len(top_stories)} tin trọng tâm."
+        f"[✓] Gemini ({chosen_model}) hoàn tất: chọn {len(top_stories)} tin trọng tâm, "
+        f"{len(sector_insights)} nhận định nhóm ngành (đã lọc {local_dups_removed} tin trùng bằng Python)."
     )
     return deduped_articles, ai_analysis
