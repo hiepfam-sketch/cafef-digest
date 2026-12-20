@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Tham so mac dinh: chon SEND_EMAIL=true/false va THINKING_LEVEL=low/medium trong .env
+# Tham so mac dinh: chon SEND_EMAIL=true/false, PUBLISH_GITHUB=true/false va THINKING_LEVEL=low/medium trong .env
 EXTRA_ARGS=""
 if [ "${SEND_EMAIL:-false}" = "true" ]; then
     EXTRA_ARGS="$EXTRA_ARGS --send-email"
+fi
+if [ "${PUBLISH_GITHUB:-false}" = "true" ]; then
+    EXTRA_ARGS="$EXTRA_ARGS --publish-github"
 fi
 if [ -n "${GEMINI_THINKING_LEVEL:-}" ]; then
     EXTRA_ARGS="$EXTRA_ARGS --thinking-level ${GEMINI_THINKING_LEVEL}"
@@ -13,8 +16,8 @@ fi
 # Ghi lich cron chay dung 07:00 gio Viet Nam (TZ=Asia/Ho_Chi_Minh)
 CRON_SCHEDULE="${CRON_SCHEDULE:-0 7 * * *}"
 
-# Xuat bien moi truong cho cron job (tranh mat GEMINI_API_KEY / GMAIL_* trong cron)
-printenv | grep -E '^(GEMINI_|GOOGLE_|GMAIL_|SENDER_|APP_PASSWORD|RECIPIENT_|SMTP_|TZ=|PATH=)' > /etc/environment || true
+# Xuat bien moi truong cho cron job (tranh mat GEMINI_API_KEY / GMAIL_* / PUBLISH_* trong cron)
+printenv | grep -E '^(GEMINI_|GOOGLE_|GMAIL_|SENDER_|APP_PASSWORD|RECIPIENT_|SMTP_|PUBLISH_|GITHUB_TOKEN|TZ=|PATH=)' > /etc/environment || true
 
 cat <<EOF > /etc/cron.d/cafef-digest
 SHELL=/bin/bash
