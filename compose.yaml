@@ -23,6 +23,10 @@ services:
       - RECIPIENT_EMAIL=${RECIPIENT_EMAIL:-}
       - SMTP_SERVER=${SMTP_SERVER:-smtp.gmail.com}
       - SMTP_PORT=${SMTP_PORT:-587}
+      - PUBLISH_GITHUB=${PUBLISH_GITHUB:-false}
+      - PUBLISH_GITHUB_TOKEN=${PUBLISH_GITHUB_TOKEN:-}
+      - PUBLISH_GITHUB_REPO=${PUBLISH_GITHUB_REPO:-hiepfam-sketch/cafef-digest}
+      - PUBLISH_GITHUB_BRANCH=${PUBLISH_GITHUB_BRANCH:-publish}
     volumes:
       - ./reports:/app/reports
 

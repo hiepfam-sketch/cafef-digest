@@ -43,6 +43,7 @@ from gemini_analyzer import (
     DEFAULT_THINKING_LEVEL,
     VALID_THINKING_LEVELS,
 )
+from publish_static import publish_dashboard_to_github
 
 try:
     from email_sender import send_digest_email
@@ -898,6 +899,7 @@ def main():
     )
     parser.add_argument('--no-ai', action='store_true', default=False, help="Tắt bước phân tích Gemini, chạy thuần crawler")
     parser.add_argument('--open', dest='open_browser', action='store_true', default=False, help="Tự động mở reports/latest_dashboard.html trên trình duyệt sau khi chạy xong")
+    parser.add_argument('--publish-github', action='store_true', default=False, help="Đẩy reports/latest_dashboard.html thành index.html lên nhánh publish trên GitHub (cho Render Static Site / GitHub Pages)")
     args = parser.parse_args()
 
     articles, cafef_cnt, baodautu_cnt = crawl_and_combine_all(hours=args.hours)
@@ -930,6 +932,9 @@ def main():
         print(f"    - JSON:              {os.path.abspath(json_file)}")
         if docx_file:
             print(f"    - Word (.docx):      {os.path.abspath(docx_file)}")
+
+        if args.publish_github or os.environ.get("PUBLISH_GITHUB", "").strip().lower() == "true":
+            publish_dashboard_to_github(latest_dashboard_file)
 
         if args.open_browser:
             open_dashboard_in_browser(latest_dashboard_file)

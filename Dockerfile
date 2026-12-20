@@ -13,7 +13,7 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY cafef_crawler.py baodautu_crawler.py combined_crawler.py dashboard_builder.py email_sender.py gemini_analyzer.py ./
+COPY cafef_crawler.py baodautu_crawler.py combined_crawler.py dashboard_builder.py email_sender.py gemini_analyzer.py publish_static.py ./
 COPY deploy/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 
