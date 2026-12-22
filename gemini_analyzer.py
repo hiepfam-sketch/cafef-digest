@@ -561,35 +561,59 @@ def _format_ai_analysis_result(
     }
 
 
-def _build_rich_articles_payload(articles, categories, max_count=50, summary_max_len=140):
-    """Tạo payload kèm summary ngắn để model local (Gemma 4 E4B / Qwen3 4B) nắm được số liệu thật."""
+def _build_compact_text_lines(articles, categories, max_count=25, summary_max_len=80, max_chars=4200):
+    """
+    Tạo danh sách dạng dòng text siêu gọn (không lặp JSON key hay tên trụ cột dài)
+    để luôn nằm an toàn dưới giới hạn 4096 tokens của mô hình local trên Fold 5.
+    """
     selected_indices = _select_representative_indices(articles, categories, max_count)
-    compact = []
+    lines = []
+    total_chars = 0
+    used_count = 0
     for idx in selected_indices:
         art = articles[idx]
+        src = "CF" if art.get("source") == "CafeF" else "BDT"
+        title = (art.get("title") or "").strip()
+        if len(title) > 110:
+            title = title[:107].rstrip() + "..."
         summary = (art.get("summary") or "").strip()
-        if len(summary) > summary_max_len:
-            summary = summary[:summary_max_len - 3].rstrip() + "..."
-        item = {
-            "id": idx,
-            "src": "CF" if art.get("source") == "CafeF" else "BDT",
-            "cat": art.get("std_category", ""),
-            "title": (art.get("title") or "").strip(),
-        }
-        if summary:
-            item["sum"] = summary
-        compact.append(item)
-    return compact
+        if summary_max_len > 0 and summary:
+            if len(summary) > summary_max_len:
+                summary = summary[:summary_max_len - 3].rstrip() + "..."
+            line = f"[{idx}] {src} | {title} — {summary}"
+        else:
+            line = f"[{idx}] {src} | {title}"
+
+        if lines and total_chars + len(line) + 1 > max_chars:
+            break
+        lines.append(line)
+        total_chars += len(line) + 1
+        used_count += 1
+    return "\n".join(lines), used_count
+
+
+def _build_rich_articles_payload(articles, categories, max_count=25, summary_max_len=80):
+    """Giữ tương thích: trả về chuỗi text gọn cho prompt Local AI."""
+    text, _ = _build_compact_text_lines(
+        articles, categories, max_count=max_count, summary_max_len=summary_max_len
+    )
+    return text
+
+
+def _is_context_too_long_error(err):
+    """Phát hiện lỗi vượt quá giới hạn token đầu vào (4096 tokens) trên Fold 5."""
+    msg = f"{type(err).__name__}: {err}".lower()
+    return "too long" in msg or "maximum number of tokens" in msg or "context length" in msg
 
 
 def _try_local_ai(deduped_articles, category_list, original_count, local_dups_removed):
     """
-    Thử phân tích bằng Fold 5 Local AI (OpenAI-compatible).
+    Thử phân tích bằng Fold 5 Local AI (OpenAI-compatible, giới hạn ngữ cảnh 4096 tokens).
     Hỗ trợ 2 chế độ qua `LOCAL_AI_MODE`:
-    - `full` (mặc định): gửi kèm `summary` ngắn + chạy tuần tự 2 lượt:
-      + Lượt 1: Tóm tắt điều hành + Điểm nhấn chính + Top 6-8 tin quan trọng nhất.
-      + Lượt 2: Nhận định chuyên sâu (2 câu) riêng cho từng trụ cột có tin.
-    - `lite`: 1 lượt nhanh với 30 tiêu đề ngắn.
+    - `full` (mặc định): dùng format dòng text siêu gọn (bỏ JSON key lặp lại) + chạy tuần tự 2 lượt:
+      + Lượt 1: Tóm tắt điều hành + Điểm nhấn chính + Top 6 tin quan trọng nhất (~25 bài kèm tóm tắt ngắn).
+      + Lượt 2: Nhận định chuyên sâu (2 câu) riêng cho từng trụ cột có tin (tối đa 6 bài/ngành).
+    - `lite`: 1 lượt nhanh với ~20 tiêu đề ngắn.
     Trả về dict `ai_analysis` nếu thành công, hoặc `None` nếu lỗi / offline.
     """
     raw_base_url = (
@@ -615,13 +639,16 @@ def _try_local_ai(deduped_articles, category_list, original_count, local_dups_re
     if local_mode not in ("full", "lite"):
         local_mode = "full"
 
-    default_max_art = 50 if local_mode == "full" else MAX_ARTICLES_FOR_LOCAL_AI
-    default_max_tok = 2048 if local_mode == "full" else DEFAULT_LOCAL_AI_MAX_TOKENS
+    default_max_art = 25 if local_mode == "full" else 20
+    default_max_tok = 1024 if local_mode == "full" else 768
 
     try:
         max_articles = int(os.environ.get("LOCAL_AI_MAX_ARTICLES", default_max_art))
     except ValueError:
         max_articles = default_max_art
+    # Đảm bảo không quá lớn so với context 4096 tokens của mô hình local trên Fold 5
+    max_articles = max(10, min(max_articles, 35))
+
     try:
         max_tokens = int(os.environ.get("LOCAL_AI_MAX_TOKENS", default_max_tok))
     except ValueError:
@@ -639,63 +666,76 @@ def _try_local_ai(deduped_articles, category_list, original_count, local_dups_re
 
     system_instruction = (
         "Bạn là biên tập viên tài chính Việt Nam. "
-        "Chỉ trả về DUY NHẤT một JSON object hợp lệ (không thêm giải thích ngoài JSON, không bịa số liệu). "
-        "Viết tiếng Việt ngắn gọn, súc tích, chính xác, bám sát số liệu trong dữ liệu được cung cấp."
+        "Chỉ trả về DUY NHẤT 1 JSON object hợp lệ, không thêm chữ ngoài JSON, không bịa số liệu."
     )
 
-    if local_mode == "full":
-        compact_articles = _build_rich_articles_payload(
-            deduped_articles, category_list, max_count=max(10, max_articles), summary_max_len=140
-        )
-        print(
-            f"[*] [Lượt 1/2] Đang phân tích {len(compact_articles)}/{len(deduped_articles)} bài (kèm tóm tắt) "
-            f"bằng Local AI '{model_name}' (mode=full, enable_thinking={enable_thinking}, timeout={timeout_sec}s)..."
-        )
-        user_prompt = (
-            "Dựa vào danh sách tin tức 24h (CF=CafeF, BDT=Báo Đầu Tư, sum=tóm tắt ngắn), hãy trả về JSON đúng cấu trúc sau:\n"
-            "{\n"
-            '  "executive_summary": "4-5 câu tổng quan bức tranh kinh tế - tài chính - chứng khoán - đầu tư kèm số liệu nổi bật nếu có",\n'
-            '  "key_takeaways": ["điểm nhấn 1", "điểm nhấn 2", "điểm nhấn 3", "điểm nhấn 4"],\n'
-            '  "top_stories": [{"id": 0, "reason": "1 câu nêu rõ vì sao quan trọng với nhà đầu tư/doanh nghiệp"}]\n'
-            "}\n"
-            "Chọn 6-8 tin quan trọng nhất cho top_stories (dùng đúng id số nguyên trong danh sách).\n\n"
-            "Danh sách bài viết (JSON):\n"
-            + json.dumps(compact_articles, ensure_ascii=False)
-        )
-    else:
-        compact_articles = _build_lightweight_headlines_payload(
-            deduped_articles, category_list, max_count=max(10, max_articles)
-        )
-        print(
-            f"[*] Đang tóm tắt {len(compact_articles)}/{len(deduped_articles)} tiêu đề bằng "
-            f"Local AI '{model_name}' (mode=lite, enable_thinking={enable_thinking}, timeout={timeout_sec}s)..."
-        )
-        cats_text = "; ".join(category_list)
-        user_prompt = (
-            "Dựa vào danh sách tiêu đề tin tức 24h (CF=CafeF, BDT=Báo Đầu Tư), hãy trả về JSON đúng cấu trúc sau:\n"
-            "{\n"
-            '  "executive_summary": "3-4 câu tổng quan diễn biến kinh tế - tài chính - đầu tư",\n'
-            '  "key_takeaways": ["điểm nhấn 1", "điểm nhấn 2", "điểm nhấn 3"],\n'
-            '  "top_stories": [{"id": 0, "reason": "1 câu lý do ngắn gọn"}],\n'
-            '  "sector_insights": [{"category": "tên đúng 1 trong 7 trụ cột", "insight": "1 câu nhận định"}]\n'
-            "}\n"
-            f"7 trụ cột hợp lệ: {cats_text}\n"
-            "Chọn 5-6 tin quan trọng nhất cho top_stories (dùng đúng id số nguyên trong danh sách).\n\n"
-            "Danh sách tiêu đề (JSON):\n"
-            + json.dumps(compact_articles, ensure_ascii=False)
-        )
+    def _build_pass1_prompt(n_articles, sum_len, char_cap):
+        if local_mode == "full":
+            lines_text, used = _build_compact_text_lines(
+                deduped_articles, category_list,
+                max_count=n_articles, summary_max_len=sum_len, max_chars=char_cap
+            )
+            prompt = (
+                "Dựa vào tin 24h (CF=CafeF, BDT=Báo Đầu Tư), trả về JSON:\n"
+                '{"executive_summary":"3-4 câu tổng quan có số liệu nổi bật",'
+                '"key_takeaways":["ý 1","ý 2","ý 3","ý 4"],'
+                '"top_stories":[{"id":0,"reason":"1 câu lý do"}]}\n'
+                "Chọn 5-6 tin quan trọng nhất cho top_stories (dùng đúng id trong ngoặc vuông []).\n\n"
+                + lines_text
+            )
+        else:
+            lines_text, used = _build_compact_text_lines(
+                deduped_articles, category_list,
+                max_count=n_articles, summary_max_len=0, max_chars=char_cap
+            )
+            cats_text = "; ".join(category_list)
+            prompt = (
+                "Dựa vào tiêu đề 24h (CF=CafeF, BDT=Báo Đầu Tư), trả về JSON:\n"
+                '{"executive_summary":"3 câu tổng quan",'
+                '"key_takeaways":["ý 1","ý 2","ý 3"],'
+                '"top_stories":[{"id":0,"reason":"1 câu lý do"}],'
+                '"sector_insights":[{"category":"tên trụ cột","insight":"1 câu"}]}\n'
+                f"Trụ cột: {cats_text}\n\n"
+                + lines_text
+            )
+        return prompt, used
 
     try:
-        raw_text = _call_local_ai_chat(
-            base_url=base_url,
-            api_key=api_key,
-            model=model_name,
-            system_instruction=system_instruction,
-            user_prompt=user_prompt,
-            timeout_sec=timeout_sec,
-            max_tokens=max_tokens,
-            enable_thinking=enable_thinking,
-        )
+        # Thử lần 1 với ngân sách an toàn (< ~2600 tokens đầu vào), nếu vẫn quá 4096 thì tự nén đôi và thử lại
+        raw_text = ""
+        last_err = None
+        budgets = [
+            (max_articles, 80 if local_mode == "full" else 0, 4200),
+            (max(10, max_articles // 2), 0, 2600),
+        ]
+        for attempt_idx, (n_art, sum_len, char_cap) in enumerate(budgets, 1):
+            user_prompt, used_cnt = _build_pass1_prompt(n_art, sum_len, char_cap)
+            label = "[Lượt 1/2] " if local_mode == "full" else ""
+            print(
+                f"[*] {label}Đang phân tích {used_cnt}/{len(deduped_articles)} bài (~{len(user_prompt)} ký tự) "
+                f"bằng Local AI '{model_name}' (mode={local_mode}, enable_thinking={enable_thinking})..."
+            )
+            try:
+                raw_text = _call_local_ai_chat(
+                    base_url=base_url,
+                    api_key=api_key,
+                    model=model_name,
+                    system_instruction=system_instruction,
+                    user_prompt=user_prompt,
+                    timeout_sec=timeout_sec,
+                    max_tokens=max_tokens,
+                    enable_thinking=enable_thinking,
+                )
+                break
+            except Exception as err:
+                last_err = err
+                if attempt_idx < len(budgets) and _is_context_too_long_error(err):
+                    print("[!] Prompt vượt giới hạn 4096 tokens -> Tự động rút gọn còn một nửa và thử lại...")
+                    continue
+                raise
+
+        if not raw_text:
+            raise last_err if last_err else ValueError("Phản hồi từ Local AI trống.")
         cleaned = _strip_thinking_and_extract_json(raw_text)
         if not cleaned:
             raise ValueError("Phản hồi từ Local AI trống.")
@@ -703,7 +743,7 @@ def _try_local_ai(deduped_articles, category_list, original_count, local_dups_re
         if not isinstance(parsed, dict):
             raise ValueError("Dữ liệu JSON từ Local AI không phải object.")
 
-        # Lượt 2 (chỉ chạy ở chế độ full): gọi tuần tự từng trụ cột để nhận định sâu, không bị loãng
+        # Lượt 2 (chỉ chạy ở chế độ full): gọi tuần tự từng trụ cột để nhận định sâu, luôn gọn dưới 4096 tokens
         if local_mode == "full":
             sector_insights_list = []
             active_cats = [
@@ -712,21 +752,26 @@ def _try_local_ai(deduped_articles, category_list, original_count, local_dups_re
             ]
             print(f"[*] [Lượt 2/2] Đang viết nhận định chuyên sâu tuần tự cho {len(active_cats)} trụ cột...")
             for cat in active_cats:
-                cat_articles = [a for a in deduped_articles if a.get("std_category") == cat][:8]
-                cat_payload = []
+                cat_articles = [a for a in deduped_articles if a.get("std_category") == cat][:6]
+                cat_lines = []
+                total_c = 0
                 for a in cat_articles:
+                    t = (a.get("title") or "").strip()
+                    if len(t) > 100:
+                        t = t[:97].rstrip() + "..."
                     s = (a.get("summary") or "").strip()
-                    if len(s) > 120:
-                        s = s[:117].rstrip() + "..."
-                    entry = {"title": (a.get("title") or "").strip()}
-                    if s:
-                        entry["sum"] = s
-                    cat_payload.append(entry)
+                    if len(s) > 80:
+                        s = s[:77].rstrip() + "..."
+                    line = f"- {t}" + (f" — {s}" if s else "")
+                    if cat_lines and total_c + len(line) + 1 > 2200:
+                        break
+                    cat_lines.append(line)
+                    total_c += len(line) + 1
 
                 cat_prompt = (
-                    f"Phân tích nhóm ngành '{cat}' dựa trên các tin 24h sau và trả về DUY NHẤT JSON:\n"
-                    '{"insight": "2 câu ngắn gọn: câu 1 tóm tắt diễn biến chính có số liệu nếu có, câu 2 nêu điểm nhà đầu tư cần theo dõi."}\n\n'
-                    + json.dumps(cat_payload, ensure_ascii=False)
+                    f"Phân tích nhóm ngành '{cat}' từ các tin 24h sau, trả về DUY NHẤT JSON:\n"
+                    '{"insight":"2 câu ngắn gọn: câu 1 diễn biến chính (có số liệu nếu có), câu 2 điểm cần theo dõi."}\n\n'
+                    + "\n".join(cat_lines)
                 )
                 try:
                     cat_raw = _call_local_ai_chat(
@@ -736,7 +781,7 @@ def _try_local_ai(deduped_articles, category_list, original_count, local_dups_re
                         system_instruction=system_instruction,
                         user_prompt=cat_prompt,
                         timeout_sec=min(timeout_sec, 120),
-                        max_tokens=384,
+                        max_tokens=320,
                         enable_thinking=enable_thinking,
                     )
                     cat_cleaned = _strip_thinking_and_extract_json(cat_raw)
