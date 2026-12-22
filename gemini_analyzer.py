@@ -561,9 +561,35 @@ def _format_ai_analysis_result(
     }
 
 
+def _build_rich_articles_payload(articles, categories, max_count=50, summary_max_len=140):
+    """Tạo payload kèm summary ngắn để model local (Gemma 4 E4B / Qwen3 4B) nắm được số liệu thật."""
+    selected_indices = _select_representative_indices(articles, categories, max_count)
+    compact = []
+    for idx in selected_indices:
+        art = articles[idx]
+        summary = (art.get("summary") or "").strip()
+        if len(summary) > summary_max_len:
+            summary = summary[:summary_max_len - 3].rstrip() + "..."
+        item = {
+            "id": idx,
+            "src": "CF" if art.get("source") == "CafeF" else "BDT",
+            "cat": art.get("std_category", ""),
+            "title": (art.get("title") or "").strip(),
+        }
+        if summary:
+            item["sum"] = summary
+        compact.append(item)
+    return compact
+
+
 def _try_local_ai(deduped_articles, category_list, original_count, local_dups_removed):
     """
     Thử phân tích bằng Fold 5 Local AI (OpenAI-compatible).
+    Hỗ trợ 2 chế độ qua `LOCAL_AI_MODE`:
+    - `full` (mặc định): gửi kèm `summary` ngắn + chạy tuần tự 2 lượt:
+      + Lượt 1: Tóm tắt điều hành + Điểm nhấn chính + Top 6-8 tin quan trọng nhất.
+      + Lượt 2: Nhận định chuyên sâu (2 câu) riêng cho từng trụ cột có tin.
+    - `lite`: 1 lượt nhanh với 30 tiêu đề ngắn.
     Trả về dict `ai_analysis` nếu thành công, hoặc `None` nếu lỗi / offline.
     """
     raw_base_url = (
@@ -585,14 +611,21 @@ def _try_local_ai(deduped_articles, category_list, original_count, local_dups_re
         or os.environ.get("OPENAI_MODEL")
         or DEFAULT_LOCAL_AI_MODEL
     ).strip()
+    local_mode = (os.environ.get("LOCAL_AI_MODE") or "full").strip().lower()
+    if local_mode not in ("full", "lite"):
+        local_mode = "full"
+
+    default_max_art = 50 if local_mode == "full" else MAX_ARTICLES_FOR_LOCAL_AI
+    default_max_tok = 2048 if local_mode == "full" else DEFAULT_LOCAL_AI_MAX_TOKENS
+
     try:
-        max_articles = int(os.environ.get("LOCAL_AI_MAX_ARTICLES", MAX_ARTICLES_FOR_LOCAL_AI))
+        max_articles = int(os.environ.get("LOCAL_AI_MAX_ARTICLES", default_max_art))
     except ValueError:
-        max_articles = MAX_ARTICLES_FOR_LOCAL_AI
+        max_articles = default_max_art
     try:
-        max_tokens = int(os.environ.get("LOCAL_AI_MAX_TOKENS", DEFAULT_LOCAL_AI_MAX_TOKENS))
+        max_tokens = int(os.environ.get("LOCAL_AI_MAX_TOKENS", default_max_tok))
     except ValueError:
-        max_tokens = DEFAULT_LOCAL_AI_MAX_TOKENS
+        max_tokens = default_max_tok
     try:
         timeout_sec = int(os.environ.get("LOCAL_AI_TIMEOUT_SEC", DEFAULT_TIMEOUT_SEC))
     except ValueError:
@@ -604,33 +637,53 @@ def _try_local_ai(deduped_articles, category_list, original_count, local_dups_re
         print(f"[!] Không thể kết nối tới Local AI tại {base_url} (/health không phản hồi).")
         return None
 
-    compact_articles = _build_lightweight_headlines_payload(
-        deduped_articles, category_list, max_count=max(10, max_articles)
-    )
-    print(
-        f"[*] Đang tóm tắt {len(compact_articles)}/{len(deduped_articles)} tiêu đề bằng "
-        f"Local AI '{model_name}' (enable_thinking={enable_thinking}, timeout={timeout_sec}s)..."
-    )
-
     system_instruction = (
         "Bạn là biên tập viên tài chính Việt Nam. "
         "Chỉ trả về DUY NHẤT một JSON object hợp lệ (không thêm giải thích ngoài JSON, không bịa số liệu). "
-        "Viết tiếng Việt ngắn gọn, súc tích, chính xác."
+        "Viết tiếng Việt ngắn gọn, súc tích, chính xác, bám sát số liệu trong dữ liệu được cung cấp."
     )
-    cats_text = "; ".join(category_list)
-    user_prompt = (
-        "Dựa vào danh sách tiêu đề tin tức 24h (CF=CafeF, BDT=Báo Đầu Tư), hãy trả về JSON đúng cấu trúc sau:\n"
-        "{\n"
-        '  "executive_summary": "3-4 câu tổng quan diễn biến kinh tế - tài chính - đầu tư",\n'
-        '  "key_takeaways": ["điểm nhấn 1", "điểm nhấn 2", "điểm nhấn 3"],\n'
-        '  "top_stories": [{"id": 0, "reason": "1 câu lý do ngắn gọn"}],\n'
-        '  "sector_insights": [{"category": "tên đúng 1 trong 7 trụ cột", "insight": "1 câu nhận định"}]\n'
-        "}\n"
-        f"7 trụ cột hợp lệ: {cats_text}\n"
-        "Chọn 5-6 tin quan trọng nhất cho top_stories (dùng đúng id số nguyên trong danh sách).\n\n"
-        "Danh sách tiêu đề (JSON):\n"
-        + json.dumps(compact_articles, ensure_ascii=False)
-    )
+
+    if local_mode == "full":
+        compact_articles = _build_rich_articles_payload(
+            deduped_articles, category_list, max_count=max(10, max_articles), summary_max_len=140
+        )
+        print(
+            f"[*] [Lượt 1/2] Đang phân tích {len(compact_articles)}/{len(deduped_articles)} bài (kèm tóm tắt) "
+            f"bằng Local AI '{model_name}' (mode=full, enable_thinking={enable_thinking}, timeout={timeout_sec}s)..."
+        )
+        user_prompt = (
+            "Dựa vào danh sách tin tức 24h (CF=CafeF, BDT=Báo Đầu Tư, sum=tóm tắt ngắn), hãy trả về JSON đúng cấu trúc sau:\n"
+            "{\n"
+            '  "executive_summary": "4-5 câu tổng quan bức tranh kinh tế - tài chính - chứng khoán - đầu tư kèm số liệu nổi bật nếu có",\n'
+            '  "key_takeaways": ["điểm nhấn 1", "điểm nhấn 2", "điểm nhấn 3", "điểm nhấn 4"],\n'
+            '  "top_stories": [{"id": 0, "reason": "1 câu nêu rõ vì sao quan trọng với nhà đầu tư/doanh nghiệp"}]\n'
+            "}\n"
+            "Chọn 6-8 tin quan trọng nhất cho top_stories (dùng đúng id số nguyên trong danh sách).\n\n"
+            "Danh sách bài viết (JSON):\n"
+            + json.dumps(compact_articles, ensure_ascii=False)
+        )
+    else:
+        compact_articles = _build_lightweight_headlines_payload(
+            deduped_articles, category_list, max_count=max(10, max_articles)
+        )
+        print(
+            f"[*] Đang tóm tắt {len(compact_articles)}/{len(deduped_articles)} tiêu đề bằng "
+            f"Local AI '{model_name}' (mode=lite, enable_thinking={enable_thinking}, timeout={timeout_sec}s)..."
+        )
+        cats_text = "; ".join(category_list)
+        user_prompt = (
+            "Dựa vào danh sách tiêu đề tin tức 24h (CF=CafeF, BDT=Báo Đầu Tư), hãy trả về JSON đúng cấu trúc sau:\n"
+            "{\n"
+            '  "executive_summary": "3-4 câu tổng quan diễn biến kinh tế - tài chính - đầu tư",\n'
+            '  "key_takeaways": ["điểm nhấn 1", "điểm nhấn 2", "điểm nhấn 3"],\n'
+            '  "top_stories": [{"id": 0, "reason": "1 câu lý do ngắn gọn"}],\n'
+            '  "sector_insights": [{"category": "tên đúng 1 trong 7 trụ cột", "insight": "1 câu nhận định"}]\n'
+            "}\n"
+            f"7 trụ cột hợp lệ: {cats_text}\n"
+            "Chọn 5-6 tin quan trọng nhất cho top_stories (dùng đúng id số nguyên trong danh sách).\n\n"
+            "Danh sách tiêu đề (JSON):\n"
+            + json.dumps(compact_articles, ensure_ascii=False)
+        )
 
     try:
         raw_text = _call_local_ai_chat(
@@ -650,6 +703,52 @@ def _try_local_ai(deduped_articles, category_list, original_count, local_dups_re
         if not isinstance(parsed, dict):
             raise ValueError("Dữ liệu JSON từ Local AI không phải object.")
 
+        # Lượt 2 (chỉ chạy ở chế độ full): gọi tuần tự từng trụ cột để nhận định sâu, không bị loãng
+        if local_mode == "full":
+            sector_insights_list = []
+            active_cats = [
+                cat for cat in category_list
+                if any(a.get("std_category") == cat for a in deduped_articles)
+            ]
+            print(f"[*] [Lượt 2/2] Đang viết nhận định chuyên sâu tuần tự cho {len(active_cats)} trụ cột...")
+            for cat in active_cats:
+                cat_articles = [a for a in deduped_articles if a.get("std_category") == cat][:8]
+                cat_payload = []
+                for a in cat_articles:
+                    s = (a.get("summary") or "").strip()
+                    if len(s) > 120:
+                        s = s[:117].rstrip() + "..."
+                    entry = {"title": (a.get("title") or "").strip()}
+                    if s:
+                        entry["sum"] = s
+                    cat_payload.append(entry)
+
+                cat_prompt = (
+                    f"Phân tích nhóm ngành '{cat}' dựa trên các tin 24h sau và trả về DUY NHẤT JSON:\n"
+                    '{"insight": "2 câu ngắn gọn: câu 1 tóm tắt diễn biến chính có số liệu nếu có, câu 2 nêu điểm nhà đầu tư cần theo dõi."}\n\n'
+                    + json.dumps(cat_payload, ensure_ascii=False)
+                )
+                try:
+                    cat_raw = _call_local_ai_chat(
+                        base_url=base_url,
+                        api_key=api_key,
+                        model=model_name,
+                        system_instruction=system_instruction,
+                        user_prompt=cat_prompt,
+                        timeout_sec=min(timeout_sec, 120),
+                        max_tokens=384,
+                        enable_thinking=enable_thinking,
+                    )
+                    cat_cleaned = _strip_thinking_and_extract_json(cat_raw)
+                    cat_parsed = json.loads(cat_cleaned)
+                    insight_text = (cat_parsed.get("insight") or "").strip() if isinstance(cat_parsed, dict) else ""
+                    if insight_text:
+                        sector_insights_list.append({"category": cat, "insight": insight_text})
+                except Exception as cat_err:
+                    print(f"[!] Bỏ qua nhận định ngành '{cat}' ({type(cat_err).__name__}: {cat_err}).")
+            parsed["sector_insights"] = sector_insights_list
+
+        badge_label = f"local-{local_mode}" if not enable_thinking else f"local-{local_mode}-think"
         ai_analysis = _format_ai_analysis_result(
             parsed=parsed,
             deduped_articles=deduped_articles,
@@ -657,11 +756,11 @@ def _try_local_ai(deduped_articles, category_list, original_count, local_dups_re
             original_count=original_count,
             local_dups_removed=local_dups_removed,
             chosen_model=model_name,
-            chosen_thinking="local-gpu" if not enable_thinking else "local-thinking",
+            chosen_thinking=badge_label,
             transport="local-ai",
         )
         print(
-            f"[✓] Local AI ({model_name}) hoàn tất: chọn {len(ai_analysis['top_stories'])} tin trọng tâm, "
+            f"[✓] Local AI ({model_name}, mode={local_mode}) hoàn tất: chọn {len(ai_analysis['top_stories'])} tin trọng tâm, "
             f"{len(ai_analysis['sector_insights'])} nhận định nhóm ngành (đã lọc {local_dups_removed} tin trùng bằng Python)."
         )
         return ai_analysis
