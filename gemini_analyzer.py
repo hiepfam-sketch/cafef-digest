@@ -35,6 +35,13 @@ MAX_ARTICLES_FOR_AI = 50
 DEFAULT_TIMEOUT_SEC = 180
 RETRY_DELAYS_SEC = (10, 25)
 
+# Cấu hình Local AI (Galaxy Fold 5 LiteRT-LM OpenAI-compatible Server)
+DEFAULT_LOCAL_AI_MODEL = "qwen3_4b_mixed_int4.litertlm"
+DEFAULT_LOCAL_AI_API_KEY = "fold5-local"
+MAX_ARTICLES_FOR_LOCAL_AI = 30
+DEFAULT_LOCAL_AI_MAX_TOKENS = 1536
+DEFAULT_LOCAL_AI_HEALTH_TIMEOUT = 5
+
 
 def load_dotenv_file(env_path=None):
     """Nạp tệp .env thuần Python (không cần python-dotenv), không ghi đè biến đã có."""
@@ -231,9 +238,9 @@ def _select_representative_indices(articles, categories, max_count=MAX_ARTICLES_
     return sorted(selected)
 
 
-def _build_lightweight_headlines_payload(articles, categories):
-    """Chỉ gửi ID, nguồn, trụ cột và tiêu đề của ~50 bài nổi bật (không gửi summary dài)."""
-    selected_indices = _select_representative_indices(articles, categories, MAX_ARTICLES_FOR_AI)
+def _build_lightweight_headlines_payload(articles, categories, max_count=MAX_ARTICLES_FOR_AI):
+    """Chỉ gửi ID, nguồn, trụ cột và tiêu đề nổi bật (không gửi summary dài)."""
+    selected_indices = _select_representative_indices(articles, categories, max_count)
     compact = []
     for idx in selected_indices:
         art = articles[idx]
@@ -393,6 +400,375 @@ def _invoke_once(transport, api_key, model_name, thinking_level, system_instruct
     )
 
 
+def _normalize_local_ai_base_url(raw_url):
+    """Chuẩn hóa URL gốc OpenAI-compatible (luôn kết thúc bằng /v1)."""
+    url = (raw_url or "").strip().rstrip("/")
+    if not url:
+        return ""
+    if url.endswith("/chat/completions"):
+        url = url[:-len("/chat/completions")].rstrip("/")
+    if not url.endswith("/v1"):
+        url = url + "/v1"
+    return url
+
+
+def _strip_thinking_and_extract_json(text):
+    """Gỡ thẻ <think>...</think>, markdown fence và trích xuất JSON object từ output model local."""
+    cleaned = (text or "").strip()
+    cleaned = re.sub(r"<think>.*?</think>", "", cleaned, flags=re.DOTALL | re.IGNORECASE).strip()
+    cleaned = _strip_json_fences(cleaned)
+    if cleaned.startswith("{") and cleaned.endswith("}"):
+        return cleaned
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        return cleaned[start:end + 1]
+    return cleaned
+
+
+def _check_local_ai_health(base_url, timeout_sec=DEFAULT_LOCAL_AI_HEALTH_TIMEOUT):
+    """Kiểm tra nhanh GET /health trên Fold 5 để tránh chờ lâu khi máy offline."""
+    root_url = base_url[:-3] if base_url.endswith("/v1") else base_url
+    health_url = f"{root_url.rstrip('/')}/health"
+    req = urllib.request.Request(
+        health_url,
+        method="GET",
+        headers={"User-Agent": "cafef-digest/2.2"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            return 200 <= resp.status < 300
+    except Exception:
+        return False
+
+
+def _call_local_ai_chat(
+    base_url,
+    api_key,
+    model,
+    system_instruction,
+    user_prompt,
+    timeout_sec=DEFAULT_TIMEOUT_SEC,
+    max_tokens=DEFAULT_LOCAL_AI_MAX_TOKENS,
+    enable_thinking=False,
+):
+    """Gọi OpenAI-compatible POST /v1/chat/completions trên Fold 5 LiteRT-LM Server (thuần urllib)."""
+    endpoint = f"{base_url.rstrip('/')}/chat/completions"
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system_instruction},
+            {"role": "user", "content": user_prompt},
+        ],
+        "temperature": 0.2,
+        "top_p": 0.95,
+        "max_tokens": int(max_tokens),
+        "stream": False,
+        "enable_thinking": bool(enable_thinking),
+    }
+    headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "User-Agent": "cafef-digest/2.2",
+    }
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(endpoint, data=body, method="POST", headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            resp_json = json.loads(raw)
+    except urllib.error.HTTPError as e:
+        err_body = ""
+        try:
+            err_body = e.read().decode("utf-8", errors="replace")[:400]
+        except Exception:
+            pass
+        raise RuntimeError(f"HTTP {e.code} {e.reason}: {err_body}") from e
+
+    choices = resp_json.get("choices") or []
+    if not choices or not isinstance(choices[0], dict):
+        raise ValueError("Phản hồi Local AI không chứa choices.")
+    message = choices[0].get("message") or {}
+    return (message.get("content") or "").strip()
+
+
+def _format_ai_analysis_result(
+    parsed,
+    deduped_articles,
+    category_list,
+    original_count,
+    local_dups_removed,
+    chosen_model,
+    chosen_thinking,
+    transport,
+):
+    """Ánh xạ JSON kết quả AI thành cấu trúc chuẩn dùng cho Dashboard HTML & Email."""
+    top_stories = []
+    seen_top_ids = set()
+    for item in parsed.get("top_stories") or []:
+        if not isinstance(item, dict):
+            continue
+        idx = item.get("id")
+        reason = (item.get("reason") or "").strip()
+        if isinstance(idx, int) and 0 <= idx < len(deduped_articles) and idx not in seen_top_ids:
+            seen_top_ids.add(idx)
+            art = deduped_articles[idx]
+            pub_val = art.get("pub_date")
+            if isinstance(pub_val, datetime):
+                pub_str = pub_val.strftime("%H:%M • %d/%m")
+            elif pub_val:
+                pub_str = str(pub_val)[:16]
+            else:
+                pub_str = ""
+            top_stories.append({
+                "title": art.get("title", ""),
+                "url": art.get("url", "#"),
+                "source": art.get("source", ""),
+                "std_category": art.get("std_category", ""),
+                "pub_date_str": pub_str,
+                "reason": reason,
+            })
+
+    valid_cats = set(category_list)
+    sector_insights = {}
+    for item in parsed.get("sector_insights") or []:
+        if not isinstance(item, dict):
+            continue
+        cat = item.get("category")
+        insight = (item.get("insight") or "").strip()
+        if cat in valid_cats and insight:
+            sector_insights[cat] = insight
+
+    executive_summary = (parsed.get("executive_summary") or "").strip()
+    key_takeaways = [
+        str(k).strip() for k in (parsed.get("key_takeaways") or [])
+        if str(k).strip()
+    ]
+
+    return {
+        "model": chosen_model,
+        "thinking_level": chosen_thinking,
+        "transport": transport,
+        "original_count": original_count,
+        "duplicates_removed": local_dups_removed,
+        "categories_refined": 0,
+        "executive_summary": executive_summary,
+        "key_takeaways": key_takeaways,
+        "top_stories": top_stories,
+        "sector_insights": sector_insights,
+    }
+
+
+def _build_rich_articles_payload(articles, categories, max_count=50, summary_max_len=140):
+    """Tạo payload kèm summary ngắn để model local (Gemma 4 E4B / Qwen3 4B) nắm được số liệu thật."""
+    selected_indices = _select_representative_indices(articles, categories, max_count)
+    compact = []
+    for idx in selected_indices:
+        art = articles[idx]
+        summary = (art.get("summary") or "").strip()
+        if len(summary) > summary_max_len:
+            summary = summary[:summary_max_len - 3].rstrip() + "..."
+        item = {
+            "id": idx,
+            "src": "CF" if art.get("source") == "CafeF" else "BDT",
+            "cat": art.get("std_category", ""),
+            "title": (art.get("title") or "").strip(),
+        }
+        if summary:
+            item["sum"] = summary
+        compact.append(item)
+    return compact
+
+
+def _try_local_ai(deduped_articles, category_list, original_count, local_dups_removed):
+    """
+    Thử phân tích bằng Fold 5 Local AI (OpenAI-compatible).
+    Hỗ trợ 2 chế độ qua `LOCAL_AI_MODE`:
+    - `full` (mặc định): gửi kèm `summary` ngắn + chạy tuần tự 2 lượt:
+      + Lượt 1: Tóm tắt điều hành + Điểm nhấn chính + Top 6-8 tin quan trọng nhất.
+      + Lượt 2: Nhận định chuyên sâu (2 câu) riêng cho từng trụ cột có tin.
+    - `lite`: 1 lượt nhanh với 30 tiêu đề ngắn.
+    Trả về dict `ai_analysis` nếu thành công, hoặc `None` nếu lỗi / offline.
+    """
+    raw_base_url = (
+        os.environ.get("LOCAL_AI_BASE_URL")
+        or os.environ.get("OPENAI_API_BASE")
+        or ""
+    ).strip()
+    base_url = _normalize_local_ai_base_url(raw_base_url)
+    if not base_url:
+        return None
+
+    api_key = (
+        os.environ.get("LOCAL_AI_API_KEY")
+        or os.environ.get("OPENAI_API_KEY")
+        or DEFAULT_LOCAL_AI_API_KEY
+    ).strip()
+    model_name = (
+        os.environ.get("LOCAL_AI_MODEL")
+        or os.environ.get("OPENAI_MODEL")
+        or DEFAULT_LOCAL_AI_MODEL
+    ).strip()
+    local_mode = (os.environ.get("LOCAL_AI_MODE") or "full").strip().lower()
+    if local_mode not in ("full", "lite"):
+        local_mode = "full"
+
+    default_max_art = 50 if local_mode == "full" else MAX_ARTICLES_FOR_LOCAL_AI
+    default_max_tok = 2048 if local_mode == "full" else DEFAULT_LOCAL_AI_MAX_TOKENS
+
+    try:
+        max_articles = int(os.environ.get("LOCAL_AI_MAX_ARTICLES", default_max_art))
+    except ValueError:
+        max_articles = default_max_art
+    try:
+        max_tokens = int(os.environ.get("LOCAL_AI_MAX_TOKENS", default_max_tok))
+    except ValueError:
+        max_tokens = default_max_tok
+    try:
+        timeout_sec = int(os.environ.get("LOCAL_AI_TIMEOUT_SEC", DEFAULT_TIMEOUT_SEC))
+    except ValueError:
+        timeout_sec = DEFAULT_TIMEOUT_SEC
+    enable_thinking = os.environ.get("LOCAL_AI_ENABLE_THINKING", "false").strip().lower() in ("1", "true", "yes")
+
+    print(f"[*] Kiểm tra kết nối Local AI (Fold 5): {base_url} ...")
+    if not _check_local_ai_health(base_url):
+        print(f"[!] Không thể kết nối tới Local AI tại {base_url} (/health không phản hồi).")
+        return None
+
+    system_instruction = (
+        "Bạn là biên tập viên tài chính Việt Nam. "
+        "Chỉ trả về DUY NHẤT một JSON object hợp lệ (không thêm giải thích ngoài JSON, không bịa số liệu). "
+        "Viết tiếng Việt ngắn gọn, súc tích, chính xác, bám sát số liệu trong dữ liệu được cung cấp."
+    )
+
+    if local_mode == "full":
+        compact_articles = _build_rich_articles_payload(
+            deduped_articles, category_list, max_count=max(10, max_articles), summary_max_len=140
+        )
+        print(
+            f"[*] [Lượt 1/2] Đang phân tích {len(compact_articles)}/{len(deduped_articles)} bài (kèm tóm tắt) "
+            f"bằng Local AI '{model_name}' (mode=full, enable_thinking={enable_thinking}, timeout={timeout_sec}s)..."
+        )
+        user_prompt = (
+            "Dựa vào danh sách tin tức 24h (CF=CafeF, BDT=Báo Đầu Tư, sum=tóm tắt ngắn), hãy trả về JSON đúng cấu trúc sau:\n"
+            "{\n"
+            '  "executive_summary": "4-5 câu tổng quan bức tranh kinh tế - tài chính - chứng khoán - đầu tư kèm số liệu nổi bật nếu có",\n'
+            '  "key_takeaways": ["điểm nhấn 1", "điểm nhấn 2", "điểm nhấn 3", "điểm nhấn 4"],\n'
+            '  "top_stories": [{"id": 0, "reason": "1 câu nêu rõ vì sao quan trọng với nhà đầu tư/doanh nghiệp"}]\n'
+            "}\n"
+            "Chọn 6-8 tin quan trọng nhất cho top_stories (dùng đúng id số nguyên trong danh sách).\n\n"
+            "Danh sách bài viết (JSON):\n"
+            + json.dumps(compact_articles, ensure_ascii=False)
+        )
+    else:
+        compact_articles = _build_lightweight_headlines_payload(
+            deduped_articles, category_list, max_count=max(10, max_articles)
+        )
+        print(
+            f"[*] Đang tóm tắt {len(compact_articles)}/{len(deduped_articles)} tiêu đề bằng "
+            f"Local AI '{model_name}' (mode=lite, enable_thinking={enable_thinking}, timeout={timeout_sec}s)..."
+        )
+        cats_text = "; ".join(category_list)
+        user_prompt = (
+            "Dựa vào danh sách tiêu đề tin tức 24h (CF=CafeF, BDT=Báo Đầu Tư), hãy trả về JSON đúng cấu trúc sau:\n"
+            "{\n"
+            '  "executive_summary": "3-4 câu tổng quan diễn biến kinh tế - tài chính - đầu tư",\n'
+            '  "key_takeaways": ["điểm nhấn 1", "điểm nhấn 2", "điểm nhấn 3"],\n'
+            '  "top_stories": [{"id": 0, "reason": "1 câu lý do ngắn gọn"}],\n'
+            '  "sector_insights": [{"category": "tên đúng 1 trong 7 trụ cột", "insight": "1 câu nhận định"}]\n'
+            "}\n"
+            f"7 trụ cột hợp lệ: {cats_text}\n"
+            "Chọn 5-6 tin quan trọng nhất cho top_stories (dùng đúng id số nguyên trong danh sách).\n\n"
+            "Danh sách tiêu đề (JSON):\n"
+            + json.dumps(compact_articles, ensure_ascii=False)
+        )
+
+    try:
+        raw_text = _call_local_ai_chat(
+            base_url=base_url,
+            api_key=api_key,
+            model=model_name,
+            system_instruction=system_instruction,
+            user_prompt=user_prompt,
+            timeout_sec=timeout_sec,
+            max_tokens=max_tokens,
+            enable_thinking=enable_thinking,
+        )
+        cleaned = _strip_thinking_and_extract_json(raw_text)
+        if not cleaned:
+            raise ValueError("Phản hồi từ Local AI trống.")
+        parsed = json.loads(cleaned)
+        if not isinstance(parsed, dict):
+            raise ValueError("Dữ liệu JSON từ Local AI không phải object.")
+
+        # Lượt 2 (chỉ chạy ở chế độ full): gọi tuần tự từng trụ cột để nhận định sâu, không bị loãng
+        if local_mode == "full":
+            sector_insights_list = []
+            active_cats = [
+                cat for cat in category_list
+                if any(a.get("std_category") == cat for a in deduped_articles)
+            ]
+            print(f"[*] [Lượt 2/2] Đang viết nhận định chuyên sâu tuần tự cho {len(active_cats)} trụ cột...")
+            for cat in active_cats:
+                cat_articles = [a for a in deduped_articles if a.get("std_category") == cat][:8]
+                cat_payload = []
+                for a in cat_articles:
+                    s = (a.get("summary") or "").strip()
+                    if len(s) > 120:
+                        s = s[:117].rstrip() + "..."
+                    entry = {"title": (a.get("title") or "").strip()}
+                    if s:
+                        entry["sum"] = s
+                    cat_payload.append(entry)
+
+                cat_prompt = (
+                    f"Phân tích nhóm ngành '{cat}' dựa trên các tin 24h sau và trả về DUY NHẤT JSON:\n"
+                    '{"insight": "2 câu ngắn gọn: câu 1 tóm tắt diễn biến chính có số liệu nếu có, câu 2 nêu điểm nhà đầu tư cần theo dõi."}\n\n'
+                    + json.dumps(cat_payload, ensure_ascii=False)
+                )
+                try:
+                    cat_raw = _call_local_ai_chat(
+                        base_url=base_url,
+                        api_key=api_key,
+                        model=model_name,
+                        system_instruction=system_instruction,
+                        user_prompt=cat_prompt,
+                        timeout_sec=min(timeout_sec, 120),
+                        max_tokens=384,
+                        enable_thinking=enable_thinking,
+                    )
+                    cat_cleaned = _strip_thinking_and_extract_json(cat_raw)
+                    cat_parsed = json.loads(cat_cleaned)
+                    insight_text = (cat_parsed.get("insight") or "").strip() if isinstance(cat_parsed, dict) else ""
+                    if insight_text:
+                        sector_insights_list.append({"category": cat, "insight": insight_text})
+                except Exception as cat_err:
+                    print(f"[!] Bỏ qua nhận định ngành '{cat}' ({type(cat_err).__name__}: {cat_err}).")
+            parsed["sector_insights"] = sector_insights_list
+
+        badge_label = f"local-{local_mode}" if not enable_thinking else f"local-{local_mode}-think"
+        ai_analysis = _format_ai_analysis_result(
+            parsed=parsed,
+            deduped_articles=deduped_articles,
+            category_list=category_list,
+            original_count=original_count,
+            local_dups_removed=local_dups_removed,
+            chosen_model=model_name,
+            chosen_thinking=badge_label,
+            transport="local-ai",
+        )
+        print(
+            f"[✓] Local AI ({model_name}, mode={local_mode}) hoàn tất: chọn {len(ai_analysis['top_stories'])} tin trọng tâm, "
+            f"{len(ai_analysis['sector_insights'])} nhận định nhóm ngành (đã lọc {local_dups_removed} tin trùng bằng Python)."
+        )
+        return ai_analysis
+    except Exception as e:
+        print(f"[!] Local AI gặp lỗi ({type(e).__name__}: {e}).")
+        return None
+
+
 def analyze_articles_with_gemini(
     articles,
     categories,
@@ -402,10 +778,11 @@ def analyze_articles_with_gemini(
 ):
     """
     1. Lọc tin trùng tiêu đề bằng Python thuần (~0.05s, 0 token).
-    2. Gửi ~50 tiêu đề nổi bật cân bằng 7 trụ cột cho Gemini (`gemini-4-hydrogen`,
-       mặc định `thinking_level="low"`) để viết Tóm tắt điều hành, chọn Top tin
-       quan trọng nhất (giữ nguyên link gốc) và nhận định ngắn theo nhóm ngành.
-    3. Fallback an toàn nếu thiếu GEMINI_API_KEY hoặc lỗi API.
+    2. Ưu tiên gọi Local AI (Galaxy Fold 5 LiteRT-LM OpenAI-compatible Server) nếu đã cấu hình
+       `LOCAL_AI_BASE_URL` (hoặc `OPENAI_API_BASE`). Mặc định KHÔNG gọi Gemini API nếu đã bật Local AI.
+    3. Nếu chưa cấu hình Local AI (hoặc bật `LOCAL_AI_FALLBACK_TO_GEMINI=true` khi Local AI lỗi):
+       gọi Gemini API (`gemini-4-hydrogen` / `gemini-3.1-flash-lite`...).
+    4. Fallback an toàn về Dashboard tiêu chuẩn nếu không có backend AI nào sẵn sàng.
     """
     if not articles:
         return articles, None
@@ -418,6 +795,25 @@ def analyze_articles_with_gemini(
     if local_dups_removed > 0:
         print(f"[✓] Python đã tự lọc {local_dups_removed} tin trùng tiêu đề ({original_count} -> {len(deduped_articles)} bài).")
 
+    category_list = list(categories)
+
+    # Bước 2: Ưu tiên Local AI (Galaxy Fold 5) nếu đã cấu hình
+    local_ai_url = (os.environ.get("LOCAL_AI_BASE_URL") or os.environ.get("OPENAI_API_BASE") or "").strip()
+    local_ai_enabled_flag = os.environ.get("LOCAL_AI_ENABLED", "auto").strip().lower()
+    use_local_ai = bool(local_ai_url) and local_ai_enabled_flag not in ("0", "false", "no")
+
+    if use_local_ai:
+        local_result = _try_local_ai(deduped_articles, category_list, original_count, local_dups_removed)
+        if local_result is not None:
+            return deduped_articles, local_result
+
+        allow_gemini_fallback = os.environ.get("LOCAL_AI_FALLBACK_TO_GEMINI", "false").strip().lower() in ("1", "true", "yes")
+        if not allow_gemini_fallback:
+            print("[*] Đã tắt fallback sang Gemini API (LOCAL_AI_FALLBACK_TO_GEMINI=false) -> Xuất Dashboard chế độ tiêu chuẩn.")
+            return deduped_articles, None
+        print("[*] Local AI không sẵn sàng -> Thử fallback sang Gemini API...")
+
+    # Bước 3: Gemini API (khi chưa dùng Local AI hoặc bật fallback)
     api_key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
     if not api_key:
         print("[*] Không tìm thấy GEMINI_API_KEY -> Bỏ qua bước phân tích AI, xuất Dashboard chế độ tiêu chuẩn.")
@@ -430,7 +826,6 @@ def analyze_articles_with_gemini(
         chosen_thinking = DEFAULT_THINKING_LEVEL
 
     transport = _select_transport()
-    category_list = list(categories)
     compact_articles = _build_lightweight_headlines_payload(deduped_articles, category_list)
     print(f"[*] Đang tóm tắt {len(compact_articles)}/{len(deduped_articles)} tiêu đề nổi bật bằng {chosen_model} "
           f"(thinking_level={chosen_thinking}, mode={transport}, timeout={timeout_sec}s)...")
