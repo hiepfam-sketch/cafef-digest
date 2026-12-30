@@ -1,0 +1,17 @@
+{
+  "updated_at": "2026-12-30T10:57:33.445612+07:00",
+  "latest_date": "2026-12-30",
+  "retention_days": 365,
+  "days": [
+    {
+      "date": "2026-12-30",
+      "display_date": "30/12/2026",
+      "file": "archive/2026-12-30.html",
+      "total_articles": 121,
+      "cafef_count": 35,
+      "baodautu_count": 86,
+      "generated_at": "2026-12-30T10:57:33.445612+07:00",
+      "sentiment": "Tích cực"
+    }
+  ]
+}
