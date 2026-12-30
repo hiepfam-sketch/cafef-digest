@@ -490,7 +490,7 @@ def build_combined_html_email(articles, cafef_count, baodautu_count, date_str, d
                     + '</div>'
                 )
 
-        takeaways = ai_analysis.get("key_takeaways") or []
+        takeaways = [] if focus_blocks else (ai_analysis.get("key_takeaways") or [])
         takeaways_li = "".join(
             f'<li style="margin-bottom:4px;">{html.escape(str(t))}</li>' for t in takeaways
         )
