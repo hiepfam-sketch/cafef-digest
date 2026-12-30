@@ -188,9 +188,9 @@ def _build_ai_summary_html(ai_analysis):
         </div>
         """
 
-    # Điểm nhấn chính
+    # Điểm nhấn chính (chỉ hiển thị ở chế độ nhẹ khi chưa có 3 thẻ Phân tích Chuyên sâu)
     takeaways_html = ""
-    if takeaways:
+    if takeaways and not focus_deep_dives:
         li_items = "".join(f"<li>{html.escape(str(t))}</li>" for t in takeaways)
         takeaways_html = f"""
         <div class="ai-block">
@@ -271,9 +271,9 @@ def _build_ai_summary_html(ai_analysis):
         </div>
         """
 
-    # Top tin quan trọng nhất 24h
+    # Top tin quan trọng nhất 24h (chỉ hiển thị ở chế độ nhẹ khi chưa có 3 thẻ Phân tích Chuyên sâu)
     top_stories_html = ""
-    if top_stories:
+    if top_stories and not focus_deep_dives:
         story_cards = ""
         for rank, st in enumerate(top_stories, 1):
             src = st.get("source", "")
