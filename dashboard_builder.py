@@ -58,8 +58,28 @@ STANDARDIZED_CATEGORIES = {
     }
 }
 
+def _sentiment_badge_meta(label):
+    """Trả về (css_class, icon) cho nhãn tâm lý thị trường."""
+    low = (label or "").strip().lower()
+    if any(k in low for k in ("tích cực", "khả quan", "lạc quan", "positive")):
+        return "sentiment-positive", "📈"
+    if any(k in low for k in ("thận trọng", "tiêu cực", "rủi ro", "negative", "cautious")):
+        return "sentiment-cautious", "⚠️"
+    return "sentiment-neutral", "⚖️"
+
+
+def _impact_badge_meta(label):
+    """Trả về (css_class, icon) cho nhãn tác động của từng bài viết."""
+    low = (label or "").strip().lower()
+    if "tích cực" in low:
+        return "impact-positive", "📈"
+    if "tiêu cực" in low:
+        return "impact-negative", "📉"
+    return "impact-neutral", "➖"
+
+
 def _build_ai_summary_html(ai_analysis):
-    """Tạo khối HTML 'Tóm tắt & Điểm nhấn AI' hiển thị ở đầu Dashboard."""
+    """Tạo khối HTML 'Bản tin Phân tích Chuyên sâu AI' trực quan ở đầu Dashboard."""
     if not ai_analysis or not isinstance(ai_analysis, dict):
         return ""
 
@@ -67,33 +87,176 @@ def _build_ai_summary_html(ai_analysis):
     takeaways = ai_analysis.get("key_takeaways") or []
     top_stories = ai_analysis.get("top_stories") or []
     sector_insights = ai_analysis.get("sector_insights") or {}
+    focus_deep_dives = ai_analysis.get("focus_deep_dives") or []
+    market_sentiment = ai_analysis.get("market_sentiment") or None
+    opportunities = ai_analysis.get("opportunities") or []
+    risks = ai_analysis.get("risks") or []
+    hot_topics = ai_analysis.get("hot_topics") or []
 
-    if not exec_summary and not takeaways and not top_stories and not sector_insights:
+    if not any((exec_summary, takeaways, top_stories, sector_insights, focus_deep_dives)):
         return ""
 
     model_name = html.escape(str(ai_analysis.get("model") or "gemini-4-hydrogen"))
-    thinking_lvl = html.escape(str(ai_analysis.get("thinking_level") or "medium"))
+    thinking_lvl = html.escape(str(ai_analysis.get("thinking_level") or "low"))
     dups_removed = int(ai_analysis.get("duplicates_removed") or 0)
     cats_refined = int(ai_analysis.get("categories_refined") or 0)
 
-    meta_badges = [f'<span class="ai-badge ai-badge-model">🤖 {model_name} • thinking: {thinking_lvl}</span>']
+    meta_badges = [f'<span class="ai-badge ai-badge-model">🤖 {model_name} • {thinking_lvl}</span>']
+    if isinstance(market_sentiment, dict) and market_sentiment.get("label"):
+        s_label = str(market_sentiment.get("label")).strip()
+        s_cls, s_icon = _sentiment_badge_meta(s_label)
+        meta_badges.append(
+            f'<span class="ai-badge {s_cls}">{s_icon} Tâm lý: {html.escape(s_label)}</span>'
+        )
     if dups_removed > 0:
         meta_badges.append(f'<span class="ai-badge ai-badge-clean">🧹 Đã lọc {dups_removed} tin trùng</span>')
     if cats_refined > 0:
         meta_badges.append(f'<span class="ai-badge ai-badge-clean">🏷️ Chuẩn hóa {cats_refined} chuyên mục</span>')
 
+    # Thanh Chủ đề nóng (bấm để tìm kiếm nhanh)
+    hot_topics_html = ""
+    if hot_topics:
+        chips = []
+        for topic in hot_topics:
+            t_str = str(topic).strip()
+            if not t_str:
+                continue
+            t_esc = html.escape(t_str)
+            t_js = json.dumps(t_str, ensure_ascii=False)
+            chips.append(
+                f'<button type="button" class="ai-topic-chip" onclick=\'searchHotTopic({html.escape(t_js)})\'>'
+                f'#{t_esc}</button>'
+            )
+        if chips:
+            hot_topics_html = f"""
+            <div class="ai-topics-row">
+                <span class="ai-topics-label">🏷️ Chủ đề nóng:</span>
+                {''.join(chips)}
+            </div>
+            """
+
+    # Khối Tóm tắt điều hành + Lý giải tâm lý
+    sentiment_reason = ""
+    if isinstance(market_sentiment, dict) and market_sentiment.get("reason"):
+        sentiment_reason = (
+            f'<div class="ai-sentiment-reason"><strong>Đánh giá tâm lý 24h:</strong> '
+            f'{html.escape(str(market_sentiment.get("reason")))}</div>'
+        )
+    exec_box_html = ""
+    if exec_summary or sentiment_reason:
+        exec_box_html = f"""
+        <div class="ai-exec-box">
+            {f'<div><strong>Tóm tắt điều hành:</strong> {html.escape(exec_summary)}</div>' if exec_summary else ''}
+            {sentiment_reason}
+        </div>
+        """
+
+    # 2 cột Động lực & Cơ hội vs Rủi ro & Lưu ý
+    opp_risk_html = ""
+    if opportunities or risks:
+        opp_li = "".join(f"<li>{html.escape(str(x))}</li>" for x in opportunities)
+        risk_li = "".join(f"<li>{html.escape(str(x))}</li>" for x in risks)
+        opp_risk_html = f"""
+        <div class="ai-opp-risk-grid">
+            {f'''
+            <div class="ai-signal-box ai-signal-opp">
+                <div class="ai-signal-title">🟢 Động lực &amp; Cơ hội</div>
+                <ul class="ai-signal-list">{opp_li}</ul>
+            </div>
+            ''' if opp_li else ''}
+            {f'''
+            <div class="ai-signal-box ai-signal-risk">
+                <div class="ai-signal-title">🔴 Rủi ro &amp; Điểm cần lưu ý</div>
+                <ul class="ai-signal-list">{risk_li}</ul>
+            </div>
+            ''' if risk_li else ''}
+        </div>
+        """
+
+    # Điểm nhấn chính
     takeaways_html = ""
     if takeaways:
         li_items = "".join(f"<li>{html.escape(str(t))}</li>" for t in takeaways)
         takeaways_html = f"""
         <div class="ai-block">
-            <h3 class="ai-subtitle">🎯 Điểm nhấn chính</h3>
+            <h3 class="ai-subtitle">📌 Điểm nhấn cốt lõi</h3>
             <ul class="ai-takeaways-list">
                 {li_items}
             </ul>
         </div>
         """
 
+    # 3 Thẻ Phân tích Chuyên sâu Trọng tâm (Ngân hàng, Đầu tư công, FDI)
+    focus_html = ""
+    if focus_deep_dives:
+        focus_cards = ""
+        for fd in focus_deep_dives:
+            f_icon = html.escape(str(fd.get("icon") or "🎯"))
+            f_title = html.escape(str(fd.get("title") or ""))
+            f_cat = html.escape(str(fd.get("primary_category") or ""))
+            f_cnt = int(fd.get("article_count") or 0)
+            f_overview = html.escape(str(fd.get("overview") or ""))
+            f_trend = html.escape(str(fd.get("trend_impact") or ""))
+            f_watch = html.escape(str(fd.get("watchlist") or ""))
+            f_metrics = fd.get("key_metrics") or []
+            f_articles = fd.get("featured_articles") or []
+            f_key = html.escape(str(fd.get("key") or "focus"))
+
+            metrics_html = ""
+            if f_metrics:
+                m_li = "".join(f"<li>{html.escape(str(m))}</li>" for m in f_metrics)
+                metrics_html = f"""
+                <div class="ai-focus-sub">
+                    <div class="ai-focus-label">📊 Số liệu &amp; Điểm sáng</div>
+                    <ul class="ai-focus-metrics">{m_li}</ul>
+                </div>
+                """
+
+            links_html = ""
+            if f_articles:
+                l_items = ""
+                for fa in f_articles:
+                    src = fa.get("source", "")
+                    src_cls = "cafef" if src == "CafeF" else "baodautu"
+                    l_items += (
+                        f'<li><span class="badge-source {src_cls}">{html.escape(src)}</span> '
+                        f'<a href="{html.escape(fa.get("url", "#"))}" target="_blank" rel="noopener noreferrer">'
+                        f'{html.escape(fa.get("title", ""))}</a></li>'
+                    )
+                links_html = f"""
+                <div class="ai-focus-sub">
+                    <div class="ai-focus-label">🔗 Tin tiêu biểu</div>
+                    <ul class="ai-focus-links">{l_items}</ul>
+                </div>
+                """
+
+            cat_click = f'onclick="jumpToCategory(\'{f_cat}\')" title="Nhấn để lọc chuyên mục này"' if f_cat else ""
+            focus_cards += f"""
+            <div class="ai-focus-card ai-focus-{f_key}">
+                <div class="ai-focus-head">
+                    <button type="button" class="ai-focus-title-btn" {cat_click}>
+                        <span>{f_icon}</span> <span>{f_title}</span>
+                    </button>
+                    {f'<span class="ai-focus-count">{f_cnt} bài</span>' if f_cnt else ''}
+                </div>
+                {f'<p class="ai-focus-overview">{f_overview}</p>' if f_overview else ''}
+                {metrics_html}
+                {f'<div class="ai-focus-trend"><strong>Xu hướng &amp; Tác động:</strong> {f_trend}</div>' if f_trend else ''}
+                {f'<div class="ai-focus-watch"><strong>👀 Cần theo dõi:</strong> {f_watch}</div>' if f_watch else ''}
+                {links_html}
+            </div>
+            """
+
+        focus_html = f"""
+        <div class="ai-block">
+            <h3 class="ai-subtitle">🎯 Phân tích Chuyên sâu Trọng tâm: Tài chính – Ngân hàng &amp; Đầu tư (ĐTC / FDI)</h3>
+            <div class="ai-focus-grid">
+                {focus_cards}
+            </div>
+        </div>
+        """
+
+    # Top tin quan trọng nhất 24h
     top_stories_html = ""
     if top_stories:
         story_cards = ""
@@ -105,6 +268,15 @@ def _build_ai_summary_html(ai_analysis):
             reason_esc = html.escape(st.get("reason", ""))
             cat_esc = html.escape(st.get("std_category", ""))
             pub_esc = html.escape(st.get("pub_date_str", ""))
+            impact = (st.get("impact") or "").strip()
+            affected = html.escape((st.get("affected_sectors") or "").strip())
+
+            impact_badge = ""
+            if impact:
+                imp_cls, imp_icon = _impact_badge_meta(impact)
+                impact_badge = f'<span class="ai-impact-badge {imp_cls}">{imp_icon} {html.escape(impact)}</span>'
+
+            affected_badge = f'<span class="ai-affected-tag">🎯 {affected}</span>' if affected else ""
 
             story_cards += f"""
             <div class="ai-story-item">
@@ -112,7 +284,9 @@ def _build_ai_summary_html(ai_analysis):
                 <div class="ai-story-body">
                     <div class="ai-story-meta">
                         <span class="badge-source {src_cls}">{html.escape(src)}</span>
-                        {f'<span class="ai-story-cat">{cat_esc}</span>' if cat_esc else ''}
+                        {impact_badge}
+                        {affected_badge}
+                        {f'<span class="ai-story-cat">{cat_esc}</span>' if cat_esc and not affected_badge else ''}
                         {f'<span class="ai-story-time">{pub_esc}</span>' if pub_esc else ''}
                     </div>
                     <a class="ai-story-link" href="{url_esc}" target="_blank" rel="noopener noreferrer">{title_esc}</a>
@@ -129,6 +303,7 @@ def _build_ai_summary_html(ai_analysis):
         </div>
         """
 
+    # Nhận định theo nhóm ngành
     sector_html = ""
     if sector_insights:
         sector_cards = ""
@@ -144,12 +319,18 @@ def _build_ai_summary_html(ai_analysis):
             """
         sector_html = f"""
         <div class="ai-block">
-            <h3 class="ai-subtitle">🧭 Nhận định nhanh theo nhóm ngành</h3>
+            <h3 class="ai-subtitle">🧭 Nhận định nhanh theo 7 nhóm ngành</h3>
             <div class="ai-sectors-grid">
                 {sector_cards}
             </div>
         </div>
         """
+
+    card_heading = (
+        "BẢN TIN PHÂN TÍCH CHUYÊN SÂU AI"
+        if focus_deep_dives
+        else "TÓM TẮT &amp; ĐIỂM NHẤN AI"
+    )
 
     return f"""
         <!-- AI EXECUTIVE SUMMARY & HIGHLIGHTS -->
@@ -158,16 +339,19 @@ def _build_ai_summary_html(ai_analysis):
                 <div class="ai-title-wrap">
                     <span class="ai-sparkle">✨</span>
                     <div>
-                        <h2 class="ai-card-title">TÓM TẮT &amp; ĐIỂM NHẤN AI</h2>
+                        <h2 class="ai-card-title">{card_heading}</h2>
                         <div class="ai-badges-row">{''.join(meta_badges)}</div>
                     </div>
                 </div>
-                <button class="ai-collapse-btn" id="aiCollapseBtn" onclick="toggleAiSummary()" title="Thu gọn / Mở rộng khối AI">
+                <button type="button" class="ai-collapse-btn" id="aiCollapseBtn" onclick="toggleAiSummary()" title="Thu gọn / Mở rộng khối AI">
                     Thu gọn ▲
                 </button>
             </div>
             <div class="ai-card-body" id="aiSummaryBody">
-                {f'<div class="ai-exec-box"><strong>Tóm tắt điều hành:</strong> {html.escape(exec_summary)}</div>' if exec_summary else ''}
+                {hot_topics_html}
+                {exec_box_html}
+                {opp_risk_html}
+                {focus_html}
                 {takeaways_html}
                 {top_stories_html}
                 {sector_html}
@@ -1653,8 +1837,279 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             margin: 0;
         }}
 
+        /* SENTIMENT, HOT TOPICS, OPP/RISK & FOCUS DEEP-DIVE CARDS */
+        .sentiment-positive {{
+            background-color: #dcfce7;
+            color: #166534;
+        }}
+        .sentiment-neutral {{
+            background-color: #e0f2fe;
+            color: #075985;
+        }}
+        .sentiment-cautious {{
+            background-color: #fef3c7;
+            color: #92400e;
+        }}
+        [data-theme="dark"] .sentiment-positive {{
+            background-color: rgba(34, 197, 94, 0.2);
+            color: #86efac;
+        }}
+        [data-theme="dark"] .sentiment-neutral {{
+            background-color: rgba(56, 189, 248, 0.2);
+            color: #7dd3fc;
+        }}
+        [data-theme="dark"] .sentiment-cautious {{
+            background-color: rgba(251, 191, 36, 0.2);
+            color: #fde68a;
+        }}
+
+        .ai-sentiment-reason {{
+            margin-top: 8px;
+            padding-top: 8px;
+            border-top: 1px dashed var(--border-subtle);
+            font-size: 13.5px;
+            color: var(--text-secondary);
+        }}
+
+        .ai-topics-row {{
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 6px;
+            margin-bottom: 14px;
+        }}
+
+        .ai-topics-label {{
+            font-size: 12.5px;
+            font-weight: 700;
+            color: var(--text-secondary);
+            margin-right: 2px;
+        }}
+
+        .ai-topic-chip {{
+            border: 1px solid var(--border-strong);
+            background-color: var(--bg-surface);
+            color: var(--brand-primary);
+            padding: 3px 10px;
+            border-radius: var(--radius-full);
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all var(--transition-fast);
+        }}
+
+        .ai-topic-chip:hover {{
+            background-color: var(--brand-primary);
+            color: var(--brand-on-primary);
+            border-color: var(--brand-primary);
+        }}
+
+        .ai-opp-risk-grid {{
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+            gap: 12px;
+            margin-bottom: 18px;
+        }}
+
+        .ai-signal-box {{
+            background-color: var(--bg-surface);
+            border: 1px solid var(--border-subtle);
+            border-radius: var(--radius-sm);
+            padding: 12px 15px;
+        }}
+
+        .ai-signal-opp {{
+            border-left: 4px solid #16a34a;
+        }}
+
+        .ai-signal-risk {{
+            border-left: 4px solid #dc2626;
+        }}
+
+        .ai-signal-title {{
+            font-size: 13.5px;
+            font-weight: 700;
+            color: var(--text-primary);
+            margin-bottom: 6px;
+        }}
+
+        .ai-signal-list {{
+            margin: 0;
+            padding-left: 18px;
+            font-size: 13.5px;
+            color: var(--text-secondary);
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            line-height: 1.5;
+        }}
+
+        .ai-focus-grid {{
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+            gap: 14px;
+        }}
+
+        .ai-focus-card {{
+            background-color: var(--bg-surface);
+            border: 1px solid var(--border-strong);
+            border-top: 4px solid var(--brand-primary);
+            border-radius: var(--radius-md);
+            padding: 16px 18px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            box-shadow: var(--shadow-sm);
+        }}
+
+        .ai-focus-banking {{ border-top-color: #0284c7; }}
+        .ai-focus-public_investment {{ border-top-color: #d97706; }}
+        .ai-focus-fdi {{ border-top-color: #059669; }}
+
+        .ai-focus-head {{
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+        }}
+
+        .ai-focus-title-btn {{
+            background: none;
+            border: none;
+            padding: 0;
+            font-family: inherit;
+            font-size: 15.5px;
+            font-weight: 800;
+            color: var(--brand-primary);
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            text-align: left;
+        }}
+
+        .ai-focus-title-btn:hover {{
+            text-decoration: underline;
+        }}
+
+        .ai-focus-count {{
+            font-size: 11.5px;
+            font-weight: 700;
+            padding: 2px 8px;
+            border-radius: var(--radius-full);
+            background-color: var(--bg-surface-elevated);
+            color: var(--text-secondary);
+            white-space: nowrap;
+        }}
+
+        .ai-focus-overview {{
+            font-size: 14px;
+            line-height: 1.6;
+            color: var(--text-primary);
+            margin: 0;
+        }}
+
+        .ai-focus-sub {{
+            background-color: var(--bg-surface-alt);
+            border: 1px solid var(--border-subtle);
+            border-radius: var(--radius-sm);
+            padding: 9px 12px;
+        }}
+
+        .ai-focus-label {{
+            font-size: 12.5px;
+            font-weight: 700;
+            color: var(--text-primary);
+            margin-bottom: 5px;
+        }}
+
+        .ai-focus-metrics {{
+            margin: 0;
+            padding-left: 18px;
+            font-size: 13px;
+            color: var(--text-secondary);
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+            line-height: 1.45;
+        }}
+
+        .ai-focus-trend {{
+            font-size: 13.5px;
+            line-height: 1.5;
+            color: var(--text-secondary);
+        }}
+
+        .ai-focus-watch {{
+            font-size: 13px;
+            line-height: 1.45;
+            background-color: var(--gold-bg);
+            color: var(--gold-text);
+            padding: 8px 10px;
+            border-radius: var(--radius-sm);
+        }}
+
+        .ai-focus-links {{
+            margin: 0;
+            padding: 0;
+            list-style: none;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            font-size: 13px;
+        }}
+
+        .ai-focus-links li {{
+            line-height: 1.4;
+        }}
+
+        .ai-focus-links a {{
+            color: var(--text-primary);
+            text-decoration: none;
+            font-weight: 600;
+        }}
+
+        .ai-focus-links a:hover {{
+            color: var(--brand-primary);
+            text-decoration: underline;
+        }}
+
+        .ai-impact-badge {{
+            font-size: 11px;
+            font-weight: 700;
+            padding: 2px 7px;
+            border-radius: var(--radius-full);
+        }}
+
+        .impact-positive {{
+            background-color: #dcfce7;
+            color: #166534;
+        }}
+        .impact-negative {{
+            background-color: #fee2e2;
+            color: #991b1b;
+        }}
+        .impact-neutral {{
+            background-color: var(--bg-surface-elevated);
+            color: var(--text-secondary);
+        }}
+        [data-theme="dark"] .impact-positive {{
+            background-color: rgba(34, 197, 94, 0.2);
+            color: #86efac;
+        }}
+        [data-theme="dark"] .impact-negative {{
+            background-color: rgba(248, 113, 113, 0.2);
+            color: #fca5a5;
+        }}
+
+        .ai-affected-tag {{
+            font-size: 11.5px;
+            font-weight: 600;
+            color: var(--text-secondary);
+        }}
+
         @media print {{
-            .ai-collapse-btn {{
+            .ai-collapse-btn, .ai-topics-row {{
                 display: none !important;
             }}
             .ai-card-body.collapsed {{
@@ -1680,7 +2135,7 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             .header-title-box h1 {{
                 font-size: 21px;
             }}
-            .news-grid, .ai-stories-grid, .ai-sectors-grid {{
+            .news-grid, .ai-stories-grid, .ai-sectors-grid, .ai-focus-grid, .ai-opp-risk-grid {{
                 grid-template-columns: 1fr;
             }}
         }}
@@ -2202,6 +2657,20 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
                 const mainEl = document.getElementById('mainContent');
                 if (mainEl) mainEl.scrollIntoView({{ behavior: 'smooth', block: 'start' }});
             }}
+        }}
+
+        function searchHotTopic(topic) {{
+            const input = document.getElementById('searchInput');
+            if (!input) return;
+            input.value = topic;
+            clearTimeout(searchTimer);
+            currentSearch = (topic || "").trim().toLowerCase();
+            const clearBtn = document.getElementById('searchClearBtn');
+            if (clearBtn) clearBtn.classList.toggle('active', currentSearch.length > 0);
+            applyFilters();
+            const mainEl = document.getElementById('mainContent');
+            if (mainEl) mainEl.scrollIntoView({{ behavior: 'smooth', block: 'start' }});
+            showToast(`Đang lọc bài viết về "${{topic}}"`);
         }}
 
         // Áp dụng bộ lọc và đồng bộ Back-to-Top khi tải trang

@@ -464,8 +464,32 @@ def build_combined_html_email(articles, cafef_count, baodautu_count, date_str, d
 
     # Khối Tóm tắt điều hành AI (nếu có)
     ai_email_html = ""
-    if ai_analysis and isinstance(ai_analysis, dict) and ai_analysis.get("executive_summary"):
+    if ai_analysis and isinstance(ai_analysis, dict) and (ai_analysis.get("executive_summary") or ai_analysis.get("focus_deep_dives")):
         exec_text = html.escape(ai_analysis.get("executive_summary", ""))
+        sentiment = ai_analysis.get("market_sentiment") or {}
+        sentiment_line = ""
+        if isinstance(sentiment, dict) and sentiment.get("label"):
+            s_lbl = html.escape(str(sentiment.get("label")))
+            s_rsn = html.escape(str(sentiment.get("reason") or ""))
+            sentiment_line = (
+                f'<p style="margin:6px 0 0 0; font-family:\'Times New Roman\', Times, serif; font-size:14px; color:#0f4c81;">'
+                f'<strong>Tâm lý 24h:</strong> {s_lbl}' + (f' — {s_rsn}' if s_rsn else '') + '</p>'
+            )
+
+        focus_blocks = ""
+        for fd in ai_analysis.get("focus_deep_dives") or []:
+            f_title = html.escape(f"{fd.get('icon', '🎯')} {fd.get('title', '')}")
+            f_ov = html.escape(str(fd.get("overview") or ""))
+            f_watch = html.escape(str(fd.get("watchlist") or ""))
+            if f_ov:
+                focus_blocks += (
+                    f'<div style="margin-top:10px; padding:10px 12px; background-color:#ffffff; border:1px solid #cbd5e1; border-radius:6px;">'
+                    f'<div style="font-family:\'Times New Roman\', Times, serif; font-size:14px; font-weight:bold; color:#0f4c81;">{f_title}</div>'
+                    f'<p style="margin:4px 0 0 0; font-family:\'Times New Roman\', Times, serif; font-size:14px; color:#1a202c; line-height:1.55;">{f_ov}</p>'
+                    + (f'<p style="margin:4px 0 0 0; font-family:\'Times New Roman\', Times, serif; font-size:13px; color:#92400e;"><strong>Cần theo dõi:</strong> {f_watch}</p>' if f_watch else '')
+                    + '</div>'
+                )
+
         takeaways = ai_analysis.get("key_takeaways") or []
         takeaways_li = "".join(
             f'<li style="margin-bottom:4px;">{html.escape(str(t))}</li>' for t in takeaways
@@ -477,11 +501,11 @@ def build_combined_html_email(articles, cafef_count, baodautu_count, date_str, d
         ai_email_html = f"""
         <div style="margin-bottom:22px; padding:16px 18px; background-color:#f0f9ff; border-left:4px solid #0f4c81; border-radius:6px;">
             <div style="font-family:'Times New Roman', Times, serif; font-size:16px; font-weight:bold; color:#0f4c81; margin-bottom:6px;">
-                ✨ TÓM TẮT &amp; ĐIỂM NHẤN AI ({html.escape(str(ai_analysis.get('model', 'gemini-4-hydrogen')))})
+                ✨ BẢN TIN PHÂN TÍCH CHUYÊN SÂU AI ({html.escape(str(ai_analysis.get('model', 'gemma-4-E4B')))})
             </div>
-            <p style="margin:0; font-family:'Times New Roman', Times, serif; font-size:15px; color:#1a202c; line-height:1.6;">
-                {exec_text}
-            </p>
+            {f'<p style="margin:0; font-family:\'Times New Roman\', Times, serif; font-size:15px; color:#1a202c; line-height:1.6;">{exec_text}</p>' if exec_text else ''}
+            {sentiment_line}
+            {focus_blocks}
             {takeaways_ul}
         </div>
         """
