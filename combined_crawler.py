@@ -948,9 +948,13 @@ def main():
             ai_analysis=ai_analysis,
         )
         latest_dashboard_file = os.path.join(args.output_dir, "latest_dashboard.html")
+        today_str = datetime.now(VN_TZ).strftime('%Y-%m-%d')
+        archive_dir = os.path.join(args.output_dir, "archive")
+        archive_day_file = os.path.join(archive_dir, f"{today_str}.html")
 
         print(f"\n[✓] Thành công! Đã tạo Báo cáo Hợp nhất:")
         print(f"    - Dashboard cố định: {os.path.abspath(latest_dashboard_file)}")
+        print(f"    - Bản lưu theo ngày: {os.path.abspath(archive_day_file)}")
         print(f"    - Dashboard lịch sử: {os.path.abspath(dashboard_file) if dashboard_file else 'N/A'}")
         print(f"    - Markdown:          {os.path.abspath(md_file)}")
         print(f"    - JSON:              {os.path.abspath(json_file)}")
@@ -958,7 +962,11 @@ def main():
             print(f"    - Word (.docx):      {os.path.abspath(docx_file)}")
 
         if args.publish_github or os.environ.get("PUBLISH_GITHUB", "").strip().lower() == "true":
-            publish_dashboard_to_github(latest_dashboard_file)
+            publish_dashboard_to_github(
+                latest_dashboard_file,
+                archive_dir=archive_dir,
+                report_date=today_str,
+            )
 
         if args.open_browser:
             open_dashboard_in_browser(latest_dashboard_file)

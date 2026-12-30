@@ -13,12 +13,26 @@ Tạo dashboard HTML tương tác, hiện đại, hỗ trợ:
 """
 
 import os
+import re
 import sys
 import json
 import html
 from datetime import datetime, timezone, timedelta
 
 VN_TZ = timezone(timedelta(hours=7))
+DEFAULT_ARCHIVE_RETENTION_DAYS = 365
+
+_METRIC_HIGHLIGHT_RE = re.compile(
+    r'(?<!\w)(\d{1,3}(?:[.,]\d+)*\s*(?:%|tỷ\s*USD|tỷ\s*đồng|nghìn\s*tỷ(?:\s*đồng)?|triệu\s*USD|triệu\s*đồng|triệu|điểm\s*cơ\s*bản|bps|điểm))',
+    re.IGNORECASE,
+)
+
+
+def _highlight_key_numbers(escaped_text):
+    """In đậm các con số, tỷ lệ %, giá trị tiền tệ trên văn bản đã html.escape."""
+    if not escaped_text:
+        return ""
+    return _METRIC_HIGHLIGHT_RE.sub(r'<strong class="ai-metric-hl">\1</strong>', escaped_text)
 
 STANDARDIZED_CATEGORIES = {
     "Thị trường Chứng khoán & Tài chính - Ngân hàng": {
@@ -140,13 +154,14 @@ def _build_ai_summary_html(ai_analysis):
     if isinstance(market_sentiment, dict) and market_sentiment.get("reason"):
         sentiment_reason = (
             f'<div class="ai-sentiment-reason"><strong>Đánh giá tâm lý 24h:</strong> '
-            f'{html.escape(str(market_sentiment.get("reason")))}</div>'
+            f'{_highlight_key_numbers(html.escape(str(market_sentiment.get("reason"))))}</div>'
         )
     exec_box_html = ""
     if exec_summary or sentiment_reason:
+        exec_formatted = _highlight_key_numbers(html.escape(exec_summary)).replace("\n", "<br>")
         exec_box_html = f"""
         <div class="ai-exec-box">
-            {f'<div><strong>Tóm tắt điều hành:</strong> {html.escape(exec_summary)}</div>' if exec_summary else ''}
+            {f'<div class="ai-exec-text"><strong>Tóm tắt điều hành:</strong> {exec_formatted}</div>' if exec_summary else ''}
             {sentiment_reason}
         </div>
         """
@@ -373,6 +388,7 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
     if baodautu_count is None:
         baodautu_count = sum(1 for a in articles if a.get('source') == 'Báo Đầu Tư')
         
+    date_iso = now.strftime('%Y-%m-%d')
     date_display = now.strftime('%d/%m/%Y')
     datetime_display = now.strftime('%H:%M:%S • %d/%m/%Y')
 
@@ -575,12 +591,13 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
 
     # HTML Template
     full_html = f"""<!DOCTYPE html>
-<html lang="vi" data-theme="light">
+<html lang="vi" data-theme="light" data-report-date="{date_iso}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="description" content="Dashboard tổng hợp bản tin kinh tế, tài chính, chứng khoán, bất động sản và đầu tư 24H từ CafeF và Báo Đầu Tư.">
-    <title>Dashboard Bản Tin Kinh Tế & Đầu Tư 24H | CafeF & Báo Đầu Tư</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📰</text></svg>">
+    <title>Dashboard Bản Tin Kinh Tế & Đầu Tư 24H ({date_display}) | CafeF & Báo Đầu Tư</title>
     <style>
         /* CSS RESET & VARIABLES */
         *, *::before, *::after {{
@@ -793,6 +810,95 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
         .header-btn:hover {{
             background: rgba(255, 255, 255, 0.25);
             transform: translateY(-1px);
+        }}
+
+        /* HISTORY ARCHIVE NAVIGATOR */
+        .history-nav {{
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            background: rgba(255, 255, 255, 0.16);
+            border: 1px solid rgba(255, 255, 255, 0.3);
+            border-radius: var(--radius-full);
+            padding: 3px 6px;
+            backdrop-filter: blur(8px);
+        }}
+
+        .history-step-btn {{
+            background: transparent;
+            border: none;
+            color: #ffffff;
+            width: 26px;
+            height: 26px;
+            border-radius: 50%;
+            font-size: 11px;
+            font-weight: 700;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            transition: background-color var(--transition-fast);
+        }}
+
+        .history-step-btn:hover:not(:disabled) {{
+            background: rgba(255, 255, 255, 0.22);
+        }}
+
+        .history-step-btn:disabled {{
+            opacity: 0.38;
+            cursor: not-allowed;
+        }}
+
+        .history-select {{
+            background: transparent;
+            border: none;
+            color: #ffffff;
+            font-family: inherit;
+            font-size: 13px;
+            font-weight: 600;
+            padding: 3px 6px;
+            cursor: pointer;
+            outline: none;
+            max-width: 240px;
+        }}
+
+        .history-select option {{
+            background-color: #ffffff;
+            color: #0f172a;
+        }}
+
+        .archive-banner {{
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 10px;
+            background-color: var(--gold-bg);
+            color: var(--gold-text);
+            border: 1px solid var(--gold-accent);
+            border-radius: var(--radius-md);
+            padding: 10px 16px;
+            margin-bottom: 18px;
+            font-size: 14px;
+            font-weight: 600;
+        }}
+
+        .archive-latest-link {{
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 5px 12px;
+            border-radius: var(--radius-full);
+            background-color: var(--brand-primary);
+            color: var(--brand-on-primary);
+            text-decoration: none;
+            font-size: 13px;
+            font-weight: 700;
+            transition: opacity var(--transition-fast);
+        }}
+
+        .archive-latest-link:hover {{
+            opacity: 0.9;
         }}
 
         .header-meta-bar {{
@@ -1016,18 +1122,18 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
         /* FILTER TOOLBAR */
         .toolbar-sticky {{
             position: sticky;
-            top: 12px;
+            top: 8px;
             z-index: 100;
-            margin-bottom: 28px;
+            margin-bottom: 24px;
             max-width: 100%;
             background-color: var(--bg-surface);
             border: 1px solid var(--border-subtle);
             border-radius: var(--radius-md);
-            padding: 16px 20px;
+            padding: 10px 14px;
             box-shadow: var(--shadow-md);
             display: flex;
             flex-direction: column;
-            gap: 14px;
+            gap: 8px;
             backdrop-filter: blur(12px);
         }}
 
@@ -1035,7 +1141,7 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             display: flex;
             align-items: center;
             justify-content: space-between;
-            gap: 12px;
+            gap: 10px;
             flex-wrap: wrap;
             max-width: 100%;
         }}
@@ -1049,7 +1155,7 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
 
         .search-icon {{
             position: absolute;
-            left: 14px;
+            left: 13px;
             top: 50%;
             transform: translateY(-50%);
             color: var(--text-muted);
@@ -1058,8 +1164,8 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
 
         .search-input {{
             width: 100%;
-            padding: 10px 38px 10px 40px;
-            font-size: 14px;
+            padding: 8px 34px 8px 36px;
+            font-size: 13.5px;
             font-family: inherit;
             border: 1px solid var(--border-strong);
             border-radius: var(--radius-full);
@@ -1161,7 +1267,7 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             display: flex;
             flex-wrap: wrap;
             align-items: center;
-            gap: 8px;
+            gap: 6px;
             overflow-x: visible;
             max-width: 100%;
             scrollbar-width: none;
@@ -1176,16 +1282,16 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             border: 1px solid var(--border-subtle);
             background-color: var(--bg-surface-alt);
             color: var(--text-secondary);
-            padding: 5px 11px;
+            padding: 4px 10px;
             border-radius: var(--radius-full);
-            font-size: 12.5px;
+            font-size: 12px;
             font-weight: 600;
             cursor: pointer;
             display: inline-flex;
             align-items: center;
-            gap: 6px;
+            gap: 5px;
             max-width: 100%;
-            line-height: 1.3;
+            line-height: 1.25;
             transition: all var(--transition-fast);
         }}
 
@@ -1224,7 +1330,7 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
         }}
 
         .filter-status-info {{
-            font-size: 12.5px;
+            font-size: 12px;
             color: var(--text-muted);
             display: flex;
             align-items: center;
@@ -1286,7 +1392,7 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             gap: 8px;
         }}
 
-        .pill-cafef strong {{ color: var(--cafef-blue); }}
+        .pill-cafef strong {{ color: var(--cafef-text-accessible); }}
         .pill-bdt strong {{ color: var(--baodautu-red); }}
         .pill-divider {{ opacity: 0.4; }}
 
@@ -2108,8 +2214,13 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             color: var(--text-secondary);
         }}
 
+        .ai-metric-hl {{
+            color: var(--brand-primary);
+            font-weight: 700;
+        }}
+
         @media print {{
-            .ai-collapse-btn, .ai-topics-row {{
+            .ai-collapse-btn, .ai-topics-row, .history-nav, .archive-banner {{
                 display: none !important;
             }}
             .ai-card-body.collapsed {{
@@ -2117,11 +2228,20 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             }}
         }}
 
+        @media (max-height: 760px) {{
+            .toolbar-sticky {{
+                position: static;
+            }}
+        }}
+
         @media (max-width: 768px) {{
             .toolbar-sticky {{
                 position: static;
-                padding: 12px 14px;
-                gap: 10px;
+                padding: 10px 12px;
+                gap: 8px;
+            }}
+            .history-select {{
+                max-width: 190px;
             }}
         }}
 
@@ -2154,6 +2274,11 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
                     </div>
                 </div>
                 <div class="header-actions">
+                    <div class="history-nav" id="historyNav" style="display: none;">
+                        <button type="button" class="history-step-btn" id="historyPrevBtn" aria-label="Bản tin ngày trước đó" title="Bản tin ngày trước đó" onclick="stepHistory(1)">◀</button>
+                        <select id="historySelect" class="history-select" aria-label="Chọn ngày bản tin lưu trữ" title="Chọn ngày bản tin lưu trữ" onchange="onHistorySelectChange(this.value)"></select>
+                        <button type="button" class="history-step-btn" id="historyNextBtn" aria-label="Bản tin ngày sau đó" title="Bản tin ngày sau đó" onclick="stepHistory(-1)">▶</button>
+                    </div>
                     <button class="header-btn" onclick="toggleFont()" id="fontToggleBtn" title="Chuyển đổi Font chữ Times New Roman / Sans-serif">
                         <span id="fontIcon">🔤</span> <span id="fontText">Font: Times New Roman</span>
                     </button>
@@ -2189,7 +2314,11 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             </div>
         </header>
 
-        {ai_summary_html}
+        <!-- ARCHIVE BANNER (chỉ hiện khi xem lại bản tin ngày cũ) -->
+        <div class="archive-banner" id="archiveBanner" style="display: none;" role="status">
+            <span id="archiveBannerText">📂 Đang xem bản tin lưu trữ ngày {date_display}</span>
+            <a class="archive-latest-link" id="archiveLatestLink" href="../index.html">↩ Về bản tin mới nhất</a>
+        </div>
 
         <!-- KPI METRICS -->
         <section class="metrics-grid">
@@ -2206,7 +2335,7 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
                     <span class="metric-label">Nguồn CafeF</span>
                     <span class="metric-icon">🔵</span>
                 </div>
-                <div class="metric-value" style="color: var(--cafef-blue);">{cafef_count}</div>
+                <div class="metric-value" style="color: var(--cafef-text-accessible);">{cafef_count}</div>
                 <div class="metric-footer">{(cafef_count/total_articles*100) if total_articles else 0:.1f}% tổng số tin tức</div>
             </div>
             <div class="metric-card">
@@ -2234,6 +2363,8 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
                 <div class="metric-footer">5–10 bài tiêu biểu mỗi mục</div>
             </div>
         </section>
+
+        {ai_summary_html}
 
         <!-- ANALYTICS CHART -->
         <section class="analytics-card">
@@ -2673,10 +2804,113 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             showToast(`Đang lọc bài viết về "${{topic}}"`);
         }}
 
-        // Áp dụng bộ lọc và đồng bộ Back-to-Top khi tải trang
+        // Daily Archive / History Navigator
+        let historyDays = [];
+        let historyInArchive = false;
+
+        function getHistoryTargetUrl(targetDate) {{
+            if (!targetDate) return '';
+            const latestDate = historyDays.length ? historyDays[0].date : '';
+            if (targetDate === latestDate) {{
+                return historyInArchive ? '../index.html' : './index.html';
+            }}
+            return historyInArchive ? `./${{targetDate}}.html` : `./archive/${{targetDate}}.html`;
+        }}
+
+        function onHistorySelectChange(targetDate) {{
+            if (!targetDate) return;
+            const currentReportDate = document.documentElement.getAttribute('data-report-date') || '';
+            const latestDate = historyDays.length ? historyDays[0].date : '';
+            if (targetDate === currentReportDate && (!historyInArchive || targetDate !== latestDate)) {{
+                return;
+            }}
+            const url = getHistoryTargetUrl(targetDate);
+            if (url) window.location.href = url;
+        }}
+
+        function stepHistory(delta) {{
+            const selectEl = document.getElementById('historySelect');
+            if (!selectEl || !historyDays.length) return;
+            const idx = historyDays.findIndex(d => d.date === selectEl.value);
+            if (idx < 0) return;
+            const nextIdx = idx + delta;
+            if (nextIdx >= 0 && nextIdx < historyDays.length) {{
+                const url = getHistoryTargetUrl(historyDays[nextIdx].date);
+                if (url) window.location.href = url;
+            }}
+        }}
+
+        async function initHistoryNav() {{
+            if (window.location.protocol === 'file:') return;
+            historyInArchive = window.location.pathname.toLowerCase().includes('/archive/');
+            const manifestUrl = (historyInArchive ? './manifest.json' : './archive/manifest.json')
+                + '?t=' + Math.floor(Date.now() / 60000);
+            try {{
+                const resp = await fetch(manifestUrl, {{ cache: 'no-cache' }});
+                if (!resp.ok) return;
+                const data = await resp.json();
+                const days = Array.isArray(data && data.days) ? data.days : [];
+                if (!days.length) return;
+                historyDays = days;
+
+                const navEl = document.getElementById('historyNav');
+                const selectEl = document.getElementById('historySelect');
+                const prevBtn = document.getElementById('historyPrevBtn');
+                const nextBtn = document.getElementById('historyNextBtn');
+                if (!navEl || !selectEl) return;
+
+                const currentReportDate = document.documentElement.getAttribute('data-report-date') || days[0].date;
+                selectEl.innerHTML = '';
+
+                let matchedIdx = days.findIndex(d => d.date === currentReportDate);
+                if (matchedIdx < 0 && !historyInArchive) {{
+                    matchedIdx = 0;
+                }}
+
+                days.forEach((d, idx) => {{
+                    const opt = document.createElement('option');
+                    opt.value = d.date;
+                    const disp = d.display_date || d.date;
+                    const latestTag = idx === 0 ? ' (Mới nhất)' : '';
+                    const cntTag = typeof d.total_articles === 'number' ? ` — ${{d.total_articles}} bài` : '';
+                    const sentTag = d.sentiment ? ` • ${{d.sentiment}}` : '';
+                    opt.textContent = `📅 ${{disp}}${{latestTag}}${{cntTag}}${{sentTag}}`;
+                    selectEl.appendChild(opt);
+                }});
+
+                if (matchedIdx >= 0) {{
+                    selectEl.selectedIndex = matchedIdx;
+                }}
+
+                if (prevBtn) prevBtn.disabled = (matchedIdx < 0 || matchedIdx >= days.length - 1);
+                if (nextBtn) nextBtn.disabled = (matchedIdx <= 0);
+                navEl.style.display = 'inline-flex';
+
+                // Hiện banner khi đang xem bản tin lưu trữ ngày cũ
+                const bannerEl = document.getElementById('archiveBanner');
+                const bannerTextEl = document.getElementById('archiveBannerText');
+                const latestLinkEl = document.getElementById('archiveLatestLink');
+                if (bannerEl && historyInArchive && days.length > 0 && currentReportDate !== days[0].date) {{
+                    const activeEntry = matchedIdx >= 0 ? days[matchedIdx] : null;
+                    const disp = (activeEntry && activeEntry.display_date) || currentReportDate;
+                    if (bannerTextEl) {{
+                        bannerTextEl.textContent = `📂 Đang xem bản tin lưu trữ ngày ${{disp}} (mới nhất: ${{days[0].display_date || days[0].date}})`;
+                    }}
+                    if (latestLinkEl) {{
+                        latestLinkEl.href = '../index.html';
+                    }}
+                    bannerEl.style.display = 'flex';
+                }}
+            }} catch (_err) {{
+                // Bỏ qua lặng lẽ nếu không có manifest.json (mở ngoại tuyến hoặc chưa tạo lưu trữ)
+            }}
+        }}
+
+        // Áp dụng bộ lọc, đồng bộ Back-to-Top và tải lịch sử bản tin khi tải trang
         document.addEventListener('DOMContentLoaded', () => {{
             syncBackToTop();
             applyFilters();
+            initHistoryNav();
         }});
     </script>
 </body>
@@ -2684,17 +2918,165 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
 """
     return full_html
 
-def export_combined_dashboard_html(articles, cafef_count, baodautu_count, output_dir, ai_analysis=None):
-    """Xuất đồng thời file Dashboard lịch sử (YYYY-MM-DD_HHMMSS) và file cố định latest_dashboard.html"""
+
+def get_archive_retention_days(retention_days=None):
+    """Đọc số ngày giữ lịch sử từ tham số hoặc ARCHIVE_RETENTION_DAYS (mặc định 365 ngày; <=0 = không giới hạn)."""
+    if retention_days is not None:
+        try:
+            return int(retention_days)
+        except (TypeError, ValueError):
+            return DEFAULT_ARCHIVE_RETENTION_DAYS
+    raw = os.environ.get("ARCHIVE_RETENTION_DAYS", "").strip()
+    if not raw:
+        return DEFAULT_ARCHIVE_RETENTION_DAYS
+    try:
+        return int(raw)
+    except ValueError:
+        return DEFAULT_ARCHIVE_RETENTION_DAYS
+
+
+def _format_display_date(date_str):
+    """Đổi YYYY-MM-DD sang DD/MM/YYYY."""
+    try:
+        return datetime.strptime(date_str, "%Y-%m-%d").strftime("%d/%m/%Y")
+    except ValueError:
+        return date_str
+
+
+def update_archive_manifest(
+    output_dir,
+    date_str,
+    total_articles,
+    cafef_count,
+    baodautu_count,
+    generated_at_iso,
+    ai_analysis=None,
+    retention_days=None,
+):
+    """
+    Cập nhật `archive/manifest.json` và tự động dọn các bản lưu cũ hơn `retention_days` (mặc định 365 ngày).
+    Trả về `(manifest_path, expired_relative_paths)`.
+    """
+    archive_dir = os.path.join(output_dir, "archive")
+    os.makedirs(archive_dir, exist_ok=True)
+    manifest_path = os.path.join(archive_dir, "manifest.json")
+
+    keep_days = get_archive_retention_days(retention_days)
+    days_by_date = {}
+
+    # 1. Nạp manifest hiện có (nếu có)
+    if os.path.isfile(manifest_path):
+        try:
+            with open(manifest_path, "r", encoding="utf-8") as f:
+                existing = json.load(f)
+            for item in (existing.get("days") or []):
+                d_key = str(item.get("date") or "").strip()
+                if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d_key):
+                    days_by_date[d_key] = item
+        except Exception:
+            pass
+
+    # 2. Quét bổ sung các file archive/YYYY-MM-DD.html đang có trên đĩa
+    for fname in os.listdir(archive_dir):
+        m = re.fullmatch(r"(\d{4}-\d{2}-\d{2})\.html", fname)
+        if m:
+            d_key = m.group(1)
+            if d_key not in days_by_date:
+                days_by_date[d_key] = {
+                    "date": d_key,
+                    "display_date": _format_display_date(d_key),
+                    "file": f"archive/{d_key}.html",
+                }
+
+    # 3. Cập nhật bản ghi của ngày hiện tại
+    sentiment_label = ""
+    if isinstance(ai_analysis, dict):
+        ms = ai_analysis.get("market_sentiment")
+        if isinstance(ms, dict) and ms.get("label"):
+            sentiment_label = str(ms.get("label")).strip()
+
+    entry = {
+        "date": date_str,
+        "display_date": _format_display_date(date_str),
+        "file": f"archive/{date_str}.html",
+        "total_articles": int(total_articles),
+        "cafef_count": int(cafef_count),
+        "baodautu_count": int(baodautu_count),
+        "generated_at": generated_at_iso,
+    }
+    if sentiment_label:
+        entry["sentiment"] = sentiment_label
+    days_by_date[date_str] = entry
+
+    # 4. Sắp xếp mới nhất trước và dọn các ngày vượt quá retention_days
+    sorted_dates = sorted(days_by_date.keys(), reverse=True)
+    kept_days = []
+    expired_rel_paths = []
+    cutoff_str = None
+    if keep_days > 0:
+        try:
+            ref_dt = datetime.strptime(date_str, "%Y-%m-%d")
+            cutoff_str = (ref_dt - timedelta(days=keep_days)).strftime("%Y-%m-%d")
+        except ValueError:
+            cutoff_str = None
+
+    for d_key in sorted_dates:
+        if cutoff_str and d_key < cutoff_str:
+            expired_rel_paths.append(f"archive/{d_key}.html")
+            local_expired = os.path.join(archive_dir, f"{d_key}.html")
+            if os.path.isfile(local_expired):
+                try:
+                    os.remove(local_expired)
+                except OSError:
+                    pass
+            continue
+        kept_days.append(days_by_date[d_key])
+
+    manifest_data = {
+        "updated_at": generated_at_iso,
+        "latest_date": kept_days[0]["date"] if kept_days else date_str,
+        "retention_days": keep_days,
+        "days": kept_days,
+    }
+    with open(manifest_path, "w", encoding="utf-8") as f:
+        json.dump(manifest_data, f, ensure_ascii=False, indent=2)
+
+    return manifest_path, expired_rel_paths
+
+
+def export_combined_dashboard_html(
+    articles,
+    cafef_count,
+    baodautu_count,
+    output_dir,
+    ai_analysis=None,
+    generated_time=None,
+    retention_days=None,
+):
+    """
+    Xuất đồng thời:
+    - Dashboard lịch sử theo timestamp (`combined_dashboard_YYYY-MM-DD_HHMMSS.html`)
+    - Dashboard cố định (`latest_dashboard.html` & `index.html`)
+    - Bản lưu trữ theo ngày (`archive/YYYY-MM-DD.html`) và mục lục `archive/manifest.json`
+    """
     os.makedirs(output_dir, exist_ok=True)
-    now = datetime.now(VN_TZ)
+    now = generated_time or datetime.now(VN_TZ)
     date_str = now.strftime('%Y-%m-%d')
     time_str = now.strftime('%H%M%S')
-    
+
+    if cafef_count is None:
+        cafef_count = sum(1 for a in articles if a.get('source') == 'CafeF')
+    if baodautu_count is None:
+        baodautu_count = sum(1 for a in articles if a.get('source') == 'Báo Đầu Tư')
+
     html_filename = f"combined_dashboard_{date_str}_{time_str}.html"
     dashboard_path = os.path.join(output_dir, html_filename)
     latest_path = os.path.join(output_dir, "latest_dashboard.html")
-    
+    index_path = os.path.join(output_dir, "index.html")
+    archive_dir = os.path.join(output_dir, "archive")
+    os.makedirs(archive_dir, exist_ok=True)
+    archive_day_path = os.path.join(archive_dir, f"{date_str}.html")
+
     html_content = generate_html_dashboard(
         articles,
         cafef_count,
@@ -2702,13 +3084,22 @@ def export_combined_dashboard_html(articles, cafef_count, baodautu_count, output
         generated_time=now,
         ai_analysis=ai_analysis,
     )
-    
-    with open(dashboard_path, 'w', encoding='utf-8') as f:
-        f.write(html_content)
-        
-    with open(latest_path, 'w', encoding='utf-8') as f:
-        f.write(html_content)
-        
+
+    for target in (dashboard_path, latest_path, index_path, archive_day_path):
+        with open(target, 'w', encoding='utf-8') as f:
+            f.write(html_content)
+
+    update_archive_manifest(
+        output_dir=output_dir,
+        date_str=date_str,
+        total_articles=len(articles),
+        cafef_count=cafef_count,
+        baodautu_count=baodautu_count,
+        generated_at_iso=now.isoformat(),
+        ai_analysis=ai_analysis,
+        retention_days=retention_days,
+    )
+
     return dashboard_path
 
 if __name__ == '__main__':

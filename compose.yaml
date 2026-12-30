@@ -37,6 +37,7 @@ services:
       - PUBLISH_GITHUB_TOKEN=${PUBLISH_GITHUB_TOKEN:-}
       - PUBLISH_GITHUB_REPO=${PUBLISH_GITHUB_REPO:-hiepfam-sketch/cafef-digest}
       - PUBLISH_GITHUB_BRANCH=${PUBLISH_GITHUB_BRANCH:-publish}
+      - ARCHIVE_RETENTION_DAYS=${ARCHIVE_RETENTION_DAYS:-365}
     volumes:
       - ./reports:/app/reports
 
