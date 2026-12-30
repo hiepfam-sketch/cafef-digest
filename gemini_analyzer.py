@@ -494,6 +494,79 @@ def _call_local_ai_chat(
     return (message.get("content") or "").strip()
 
 
+FOCUS_TRACKS = (
+    {
+        "key": "banking",
+        "title": "Tài chính – Ngân hàng & Chứng khoán",
+        "icon": "🏦",
+        "primary_category": "Thị trường Chứng khoán & Tài chính - Ngân hàng",
+        "keywords": (
+            "ngân hàng", "lãi suất", "tín dụng", "tỷ giá", "nhnn", "ngân hàng nhà nước",
+            "trái phiếu", "thanh khoản", "nợ xấu", "vn-index", "chứng khoán", "khối ngoại",
+            "huy động", "cho vay", "tài chính", "cổ phiếu", "bảo hiểm", "tiền tệ",
+        ),
+        "focus_hint": "lãi suất huy động/cho vay, tăng trưởng tín dụng, tỷ giá, thanh khoản, điều hành NHNN, nợ xấu, trái phiếu và dòng tiền chứng khoán/ngân hàng",
+        "max_articles": 14,
+    },
+    {
+        "key": "public_investment",
+        "title": "Đầu tư Công & Hạ tầng",
+        "icon": "🏗️",
+        "primary_category": "Kinh tế Vĩ mô, Đầu tư & Chính sách",
+        "keywords": (
+            "đầu tư công", "giải ngân", "cao tốc", "sân bay", "cảng biển", "đường sắt",
+            "hạ tầng", "vốn oda", "oda", "khởi công", "khánh thành", "đại dự án",
+            "ngân sách", "vốn nhà nước", "vành đai", "cầu đường", "giao thông", "quy hoạch",
+        ),
+        "focus_hint": "tiến độ giải ngân vốn đầu tư công, các đại dự án cao tốc/sân bay/cảng biển/đường sắt, vốn ODA, tháo gỡ thủ tục và tác động lan tỏa hạ tầng",
+        "max_articles": 12,
+    },
+    {
+        "key": "fdi",
+        "title": "Đầu tư Nước ngoài (FDI)",
+        "icon": "🌍",
+        "primary_category": "Kinh tế Vĩ mô, Đầu tư & Chính sách",
+        "keywords": (
+            "fdi", "vốn ngoại", "đầu tư nước ngoài", "nhà đầu tư nước ngoài", "vốn đăng ký",
+            "khu công nghiệp", "khu kinh tế", "tập đoàn nước ngoài", "bán dẫn", "chuỗi cung ứng",
+            "hợp tác đầu tư", "dự án nước ngoài", "vốn fdi", "rót vốn", "nhà máy", "xúc tiến đầu tư",
+        ),
+        "focus_hint": "dòng vốn FDI đăng ký và giải ngân, dự án mới của tập đoàn nước ngoài, bất động sản khu công nghiệp, chuỗi cung ứng bán dẫn/công nghệ và môi trường thu hút đầu tư",
+        "max_articles": 12,
+    },
+)
+
+
+def _map_article_brief(art):
+    """Tạo dict ngắn gọn cho bài viết kèm link gốc."""
+    pub_val = art.get("pub_date")
+    if isinstance(pub_val, datetime):
+        pub_str = pub_val.strftime("%H:%M • %d/%m")
+    elif pub_val:
+        pub_str = str(pub_val)[:16]
+    else:
+        pub_str = ""
+    return {
+        "title": art.get("title", ""),
+        "url": art.get("url", "#"),
+        "source": art.get("source", ""),
+        "std_category": art.get("std_category", ""),
+        "pub_date_str": pub_str,
+    }
+
+
+def _normalize_impact_label(raw_impact):
+    """Chuẩn hóa nhãn tác động về 1 trong 3 giá trị: Tích cực / Tiêu cực / Trung tính."""
+    val = (raw_impact or "").strip().lower()
+    if any(k in val for k in ("tích cực", "positive", "khả quan", "thuận lợi", "tăng")):
+        return "Tích cực"
+    if any(k in val for k in ("tiêu cực", "negative", "rủi ro", "áp lực", "thận trọng", "giảm")):
+        return "Tiêu cực"
+    if val:
+        return "Trung tính"
+    return ""
+
+
 def _format_ai_analysis_result(
     parsed,
     deduped_articles,
@@ -503,6 +576,7 @@ def _format_ai_analysis_result(
     chosen_model,
     chosen_thinking,
     transport,
+    focus_deep_dives=None,
 ):
     """Ánh xạ JSON kết quả AI thành cấu trúc chuẩn dùng cho Dashboard HTML & Email."""
     top_stories = []
@@ -511,25 +585,20 @@ def _format_ai_analysis_result(
         if not isinstance(item, dict):
             continue
         idx = item.get("id")
-        reason = (item.get("reason") or "").strip()
+        if isinstance(idx, str) and idx.strip().isdigit():
+            idx = int(idx.strip())
+        reason = (item.get("reason") or item.get("analysis") or "").strip()
+        impact = _normalize_impact_label(item.get("impact") or "")
+        affected = (item.get("affected_sectors") or item.get("sectors") or "").strip()
         if isinstance(idx, int) and 0 <= idx < len(deduped_articles) and idx not in seen_top_ids:
             seen_top_ids.add(idx)
-            art = deduped_articles[idx]
-            pub_val = art.get("pub_date")
-            if isinstance(pub_val, datetime):
-                pub_str = pub_val.strftime("%H:%M • %d/%m")
-            elif pub_val:
-                pub_str = str(pub_val)[:16]
-            else:
-                pub_str = ""
-            top_stories.append({
-                "title": art.get("title", ""),
-                "url": art.get("url", "#"),
-                "source": art.get("source", ""),
-                "std_category": art.get("std_category", ""),
-                "pub_date_str": pub_str,
-                "reason": reason,
-            })
+            brief = _map_article_brief(deduped_articles[idx])
+            brief["reason"] = reason
+            if impact:
+                brief["impact"] = impact
+            if affected:
+                brief["affected_sectors"] = affected
+            top_stories.append(brief)
 
     valid_cats = set(category_list)
     sector_insights = {}
@@ -546,8 +615,30 @@ def _format_ai_analysis_result(
         str(k).strip() for k in (parsed.get("key_takeaways") or [])
         if str(k).strip()
     ]
+    opportunities = [
+        str(k).strip() for k in (parsed.get("opportunities") or [])
+        if str(k).strip()
+    ]
+    risks = [
+        str(k).strip() for k in (parsed.get("risks") or [])
+        if str(k).strip()
+    ]
+    hot_topics = [
+        str(k).strip() for k in (parsed.get("hot_topics") or [])
+        if str(k).strip()
+    ][:8]
 
-    return {
+    raw_sentiment = parsed.get("market_sentiment")
+    market_sentiment = None
+    if isinstance(raw_sentiment, dict):
+        s_label = (raw_sentiment.get("label") or "").strip()
+        s_reason = (raw_sentiment.get("reason") or "").strip()
+        if s_label or s_reason:
+            market_sentiment = {"label": s_label or "Trung tính", "reason": s_reason}
+    elif isinstance(raw_sentiment, str) and raw_sentiment.strip():
+        market_sentiment = {"label": raw_sentiment.strip(), "reason": ""}
+
+    result = {
         "model": chosen_model,
         "thinking_level": chosen_thinking,
         "transport": transport,
@@ -559,23 +650,30 @@ def _format_ai_analysis_result(
         "top_stories": top_stories,
         "sector_insights": sector_insights,
     }
+    if market_sentiment:
+        result["market_sentiment"] = market_sentiment
+    if opportunities:
+        result["opportunities"] = opportunities
+    if risks:
+        result["risks"] = risks
+    if hot_topics:
+        result["hot_topics"] = hot_topics
+    if focus_deep_dives:
+        result["focus_deep_dives"] = focus_deep_dives
+    return result
 
 
-def _build_compact_text_lines(articles, categories, max_count=25, summary_max_len=80, max_chars=4200):
-    """
-    Tạo danh sách dạng dòng text siêu gọn (không lặp JSON key hay tên trụ cột dài)
-    để luôn nằm an toàn dưới giới hạn 4096 tokens của mô hình local trên Fold 5.
-    """
-    selected_indices = _select_representative_indices(articles, categories, max_count)
+def _format_lines_from_indices(articles, indices, summary_max_len=140, max_chars=3600):
+    """Định dạng danh sách bài từ danh sách index gốc thành text siêu gọn dưới ngưỡng max_chars."""
     lines = []
     total_chars = 0
-    used_count = 0
-    for idx in selected_indices:
+    used_indices = []
+    for idx in indices:
         art = articles[idx]
         src = "CF" if art.get("source") == "CafeF" else "BDT"
         title = (art.get("title") or "").strip()
-        if len(title) > 110:
-            title = title[:107].rstrip() + "..."
+        if len(title) > 120:
+            title = title[:117].rstrip() + "..."
         summary = (art.get("summary") or "").strip()
         if summary_max_len > 0 and summary:
             if len(summary) > summary_max_len:
@@ -588,8 +686,20 @@ def _build_compact_text_lines(articles, categories, max_count=25, summary_max_le
             break
         lines.append(line)
         total_chars += len(line) + 1
-        used_count += 1
-    return "\n".join(lines), used_count
+        used_indices.append(idx)
+    return "\n".join(lines), used_indices
+
+
+def _build_compact_text_lines(articles, categories, max_count=25, summary_max_len=80, max_chars=4200):
+    """
+    Tạo danh sách dạng dòng text siêu gọn (không lặp JSON key hay tên trụ cột dài)
+    để luôn nằm an toàn dưới giới hạn 4096 tokens của mô hình local trên Fold 5.
+    """
+    selected_indices = _select_representative_indices(articles, categories, max_count)
+    text, used_indices = _format_lines_from_indices(
+        articles, selected_indices, summary_max_len=summary_max_len, max_chars=max_chars
+    )
+    return text, len(used_indices)
 
 
 def _build_rich_articles_payload(articles, categories, max_count=25, summary_max_len=80):
@@ -600,21 +710,106 @@ def _build_rich_articles_payload(articles, categories, max_count=25, summary_max
     return text
 
 
+def _select_focus_indices(articles, track):
+    """
+    Chọn bài viết liên quan nhất cho từng mảng trọng tâm (Ngân hàng / Đầu tư công / FDI).
+    Ưu tiên bài khớp nhiều từ khóa chuyên sâu nhất, sau đó tới bài thuộc trụ cột chính.
+    """
+    keywords = track["keywords"]
+    primary_cat = track["primary_category"]
+    max_articles = track["max_articles"]
+
+    scored = []
+    for idx, art in enumerate(articles):
+        text = f"{art.get('title', '')} {art.get('summary', '')}".lower()
+        kw_hits = sum(1 for kw in keywords if kw in text)
+        in_primary = 1 if art.get("std_category") == primary_cat else 0
+        if kw_hits > 0:
+            # Ưu tiên bài khớp nhiều từ khóa trọng tâm, giữ thứ tự mới nhất khi hòa điểm
+            scored.append((kw_hits * 3 + in_primary, -idx, idx))
+        elif in_primary and track["key"] == "banking":
+            scored.append((1, -idx, idx))
+
+    # Nếu mảng Đầu tư công / FDI ngày đó ít bài khớp từ khóa trực tiếp, bổ sung bài vĩ mô liên quan
+    if len(scored) < 4:
+        existing = {x[2] for x in scored}
+        for idx, art in enumerate(articles):
+            if idx not in existing and art.get("std_category") == primary_cat:
+                scored.append((0, -idx, idx))
+                if len(scored) >= min(6, max_articles):
+                    break
+
+    scored.sort(reverse=True)
+    return [x[2] for x in scored[:max_articles]]
+
+
 def _is_context_too_long_error(err):
     """Phát hiện lỗi vượt quá giới hạn token đầu vào (4096 tokens) trên Fold 5."""
     msg = f"{type(err).__name__}: {err}".lower()
     return "too long" in msg or "maximum number of tokens" in msg or "context length" in msg
 
 
+def _call_local_json_safe(
+    base_url,
+    api_key,
+    model_name,
+    system_instruction,
+    prompt_builder,
+    budgets,
+    timeout_sec,
+    max_tokens,
+    enable_thinking,
+    log_prefix="",
+):
+    """
+    Gọi Local AI trả JSON với cơ chế tự rút gọn ngân sách ký tự nếu gặp lỗi vượt quá 4096 tokens.
+    `prompt_builder(*budget)` trả về tuple `(user_prompt, desc_str)`.
+    """
+    last_err = None
+    for attempt_idx, budget in enumerate(budgets, 1):
+        user_prompt, desc = prompt_builder(*budget)
+        if log_prefix:
+            print(f"[*] {log_prefix} ({desc}, ~{len(user_prompt)} ký tự)...")
+        try:
+            raw_text = _call_local_ai_chat(
+                base_url=base_url,
+                api_key=api_key,
+                model=model_name,
+                system_instruction=system_instruction,
+                user_prompt=user_prompt,
+                timeout_sec=timeout_sec,
+                max_tokens=max_tokens,
+                enable_thinking=enable_thinking,
+            )
+            cleaned = _strip_thinking_and_extract_json(raw_text)
+            if not cleaned:
+                raise ValueError("Phản hồi từ Local AI trống.")
+            parsed = json.loads(cleaned)
+            if not isinstance(parsed, dict):
+                raise ValueError("Dữ liệu JSON từ Local AI không phải object.")
+            return parsed
+        except Exception as err:
+            last_err = err
+            if attempt_idx < len(budgets) and _is_context_too_long_error(err):
+                print("[!] Prompt vượt giới hạn 4096 tokens -> Tự động rút gọn và thử lại...")
+                continue
+            raise
+    raise last_err if last_err else RuntimeError("Local AI không trả về kết quả.")
+
+
 def _try_local_ai(deduped_articles, category_list, original_count, local_dups_removed):
     """
-    Thử phân tích bằng Fold 5 Local AI (OpenAI-compatible, giới hạn ngữ cảnh 4096 tokens).
+    Phân tích bằng Fold 5 Local AI (OpenAI-compatible, giới hạn ngữ cảnh 4096 tokens/lượt).
     Hỗ trợ 2 chế độ qua `LOCAL_AI_MODE`:
-    - `full` (mặc định): dùng format dòng text siêu gọn (bỏ JSON key lặp lại) + chạy tuần tự 2 lượt:
-      + Lượt 1: Tóm tắt điều hành + Điểm nhấn chính + Top 6 tin quan trọng nhất (~25 bài kèm tóm tắt ngắn).
-      + Lượt 2: Nhận định chuyên sâu (2 câu) riêng cho từng trụ cột có tin (tối đa 6 bài/ngành).
+    - `full` (mặc định — Deep Multi-Pass Focus-First):
+      + Lượt 1-3: Phân tích chuyên sâu 3 mảng trọng tâm:
+        1) Tài chính – Ngân hàng & Chứng khoán
+        2) Đầu tư Công & Hạ tầng
+        3) Đầu tư Nước ngoài (FDI)
+      + Lượt tiếp theo: Phân tích chi tiết từng trụ cột bổ trợ còn lại có tin (2-3 câu/ngành).
+      + Lượt cuối (Reduce): Tổng hợp Điều hành, Tâm lý thị trường, Cơ hội/Rủi ro,
+        Chủ đề nóng và chốt Top 6-8 tin quan trọng nhất kèm nhãn tác động.
     - `lite`: 1 lượt nhanh với ~20 tiêu đề ngắn.
-    Trả về dict `ai_analysis` nếu thành công, hoặc `None` nếu lỗi / offline.
     """
     raw_base_url = (
         os.environ.get("LOCAL_AI_BASE_URL")
@@ -640,13 +835,12 @@ def _try_local_ai(deduped_articles, category_list, original_count, local_dups_re
         local_mode = "full"
 
     default_max_art = 25 if local_mode == "full" else 20
-    default_max_tok = 1024 if local_mode == "full" else 768
+    default_max_tok = 1152 if local_mode == "full" else 768
 
     try:
         max_articles = int(os.environ.get("LOCAL_AI_MAX_ARTICLES", default_max_art))
     except ValueError:
         max_articles = default_max_art
-    # Đảm bảo không quá lớn so với context 4096 tokens của mô hình local trên Fold 5
     max_articles = max(10, min(max_articles, 35))
 
     try:
@@ -665,137 +859,266 @@ def _try_local_ai(deduped_articles, category_list, original_count, local_dups_re
         return None
 
     system_instruction = (
-        "Bạn là biên tập viên tài chính Việt Nam. "
-        "Chỉ trả về DUY NHẤT 1 JSON object hợp lệ, không thêm chữ ngoài JSON, không bịa số liệu."
+        "Bạn là chuyên gia phân tích tài chính - ngân hàng và đầu tư (đầu tư công & FDI) tại Việt Nam. "
+        "Chỉ trả về DUY NHẤT 1 JSON object hợp lệ, không thêm lời giải thích ngoài JSON, không bịa số liệu."
     )
 
-    def _build_pass1_prompt(n_articles, sum_len, char_cap):
-        if local_mode == "full":
-            lines_text, used = _build_compact_text_lines(
-                deduped_articles, category_list,
-                max_count=n_articles, summary_max_len=sum_len, max_chars=char_cap
-            )
-            prompt = (
-                "Dựa vào tin 24h (CF=CafeF, BDT=Báo Đầu Tư), trả về JSON:\n"
-                '{"executive_summary":"3-4 câu tổng quan có số liệu nổi bật",'
-                '"key_takeaways":["ý 1","ý 2","ý 3","ý 4"],'
-                '"top_stories":[{"id":0,"reason":"1 câu lý do"}]}\n'
-                "Chọn 5-6 tin quan trọng nhất cho top_stories (dùng đúng id trong ngoặc vuông []).\n\n"
-                + lines_text
-            )
-        else:
-            lines_text, used = _build_compact_text_lines(
-                deduped_articles, category_list,
-                max_count=n_articles, summary_max_len=0, max_chars=char_cap
-            )
-            cats_text = "; ".join(category_list)
-            prompt = (
-                "Dựa vào tiêu đề 24h (CF=CafeF, BDT=Báo Đầu Tư), trả về JSON:\n"
-                '{"executive_summary":"3 câu tổng quan",'
-                '"key_takeaways":["ý 1","ý 2","ý 3"],'
-                '"top_stories":[{"id":0,"reason":"1 câu lý do"}],'
-                '"sector_insights":[{"category":"tên trụ cột","insight":"1 câu"}]}\n'
-                f"Trụ cột: {cats_text}\n\n"
-                + lines_text
-            )
-        return prompt, used
-
     try:
-        # Thử lần 1 với ngân sách an toàn (< ~2600 tokens đầu vào), nếu vẫn quá 4096 thì tự nén đôi và thử lại
-        raw_text = ""
-        last_err = None
-        budgets = [
-            (max_articles, 80 if local_mode == "full" else 0, 4200),
-            (max(10, max_articles // 2), 0, 2600),
-        ]
-        for attempt_idx, (n_art, sum_len, char_cap) in enumerate(budgets, 1):
-            user_prompt, used_cnt = _build_pass1_prompt(n_art, sum_len, char_cap)
-            label = "[Lượt 1/2] " if local_mode == "full" else ""
-            print(
-                f"[*] {label}Đang phân tích {used_cnt}/{len(deduped_articles)} bài (~{len(user_prompt)} ký tự) "
-                f"bằng Local AI '{model_name}' (mode={local_mode}, enable_thinking={enable_thinking})..."
+        if local_mode == "lite":
+            cats_text = "; ".join(category_list)
+
+            def _lite_builder(n_art, char_cap):
+                lines_text, used = _build_compact_text_lines(
+                    deduped_articles, category_list,
+                    max_count=n_art, summary_max_len=0, max_chars=char_cap
+                )
+                prompt = (
+                    "Dựa vào tiêu đề 24h (CF=CafeF, BDT=Báo Đầu Tư), trả về JSON:\n"
+                    '{"executive_summary":"3 câu tổng quan ưu tiên tài chính - ngân hàng và đầu tư công/FDI",'
+                    '"key_takeaways":["ý 1","ý 2","ý 3"],'
+                    '"top_stories":[{"id":0,"impact":"Tích cực","reason":"1 câu lý do"}],'
+                    '"sector_insights":[{"category":"tên trụ cột","insight":"1 câu"}]}\n'
+                    f"Trụ cột: {cats_text}\n\n"
+                    + lines_text
+                )
+                return prompt, f"{used}/{len(deduped_articles)} tiêu đề"
+
+            parsed = _call_local_json_safe(
+                base_url, api_key, model_name, system_instruction,
+                _lite_builder,
+                budgets=[(max_articles, 3800), (max(10, max_articles // 2), 2400)],
+                timeout_sec=timeout_sec,
+                max_tokens=max_tokens,
+                enable_thinking=enable_thinking,
+                log_prefix=f"Local AI '{model_name}' (mode=lite)",
             )
+            badge_label = "local-lite" if not enable_thinking else "local-lite-think"
+            ai_analysis = _format_ai_analysis_result(
+                parsed=parsed,
+                deduped_articles=deduped_articles,
+                category_list=category_list,
+                original_count=original_count,
+                local_dups_removed=local_dups_removed,
+                chosen_model=model_name,
+                chosen_thinking=badge_label,
+                transport="local-ai",
+            )
+            print(
+                f"[✓] Local AI ({model_name}, mode=lite) hoàn tất: chọn {len(ai_analysis['top_stories'])} tin trọng tâm, "
+                f"{len(ai_analysis['sector_insights'])} nhận định nhóm ngành."
+            )
+            return ai_analysis
+
+        # === CHẾ ĐỘ FULL (DEEP MULTI-PASS FOCUS-FIRST) ===
+        focus_deep_dives = []
+        sector_insights_map = {}
+        candidate_ids = []
+        candidate_id_set = set()
+
+        # Giai đoạn 1: Phân tích chuyên sâu 3 mảng trọng tâm (Ngân hàng, Đầu tư công, FDI)
+        for t_idx, track in enumerate(FOCUS_TRACKS, 1):
+            track_indices = _select_focus_indices(deduped_articles, track)
+            if not track_indices:
+                continue
+
+            def _focus_builder(sum_len, char_cap, _indices=track_indices, _track=track):
+                lines_text, used_ids = _format_lines_from_indices(
+                    deduped_articles, _indices, summary_max_len=sum_len, max_chars=char_cap
+                )
+                prompt = (
+                    f"Phân tích CHUYÊN SÂU mảng '{_track['title']}' tập trung vào: {_track['focus_hint']}.\n"
+                    "Trả về DUY NHẤT JSON đúng cấu trúc:\n"
+                    "{\n"
+                    '  "overview": "3-4 câu tổng quan chi tiết bám sát số liệu/dự án thực tế trong danh sách",\n'
+                    '  "key_metrics": ["số liệu/sự kiện nổi bật 1", "số liệu/sự kiện nổi bật 2", "số liệu/sự kiện nổi bật 3"],\n'
+                    '  "trend_impact": "2 câu phân tích xu hướng và tác động tới dòng vốn, thị trường hoặc doanh nghiệp",\n'
+                    '  "watchlist": "1-2 câu nêu rõ tín hiệu hoặc mốc cần theo dõi tiếp",\n'
+                    '  "featured_ids": [0, 1, 2]\n'
+                    "}\n"
+                    "Lưu ý: featured_ids là 2-3 số nguyên id trong ngoặc vuông [] của các bài quan trọng nhất.\n\n"
+                    + lines_text
+                )
+                return prompt, f"{len(used_ids)} bài trọng tâm"
+
             try:
-                raw_text = _call_local_ai_chat(
-                    base_url=base_url,
-                    api_key=api_key,
-                    model=model_name,
-                    system_instruction=system_instruction,
-                    user_prompt=user_prompt,
-                    timeout_sec=timeout_sec,
-                    max_tokens=max_tokens,
+                f_parsed = _call_local_json_safe(
+                    base_url, api_key, model_name, system_instruction,
+                    _focus_builder,
+                    budgets=[(150, 3600), (80, 2400)],
+                    timeout_sec=min(timeout_sec, 180),
+                    max_tokens=768,
                     enable_thinking=enable_thinking,
+                    log_prefix=f"[Trọng tâm {t_idx}/3] {track['title']}",
                 )
-                break
-            except Exception as err:
-                last_err = err
-                if attempt_idx < len(budgets) and _is_context_too_long_error(err):
-                    print("[!] Prompt vượt giới hạn 4096 tokens -> Tự động rút gọn còn một nửa và thử lại...")
-                    continue
+                feat_articles = []
+                seen_f = set()
+                for raw_id in f_parsed.get("featured_ids") or []:
+                    if isinstance(raw_id, str) and raw_id.strip().isdigit():
+                        raw_id = int(raw_id.strip())
+                    if isinstance(raw_id, int) and 0 <= raw_id < len(deduped_articles) and raw_id not in seen_f:
+                        seen_f.add(raw_id)
+                        feat_articles.append(_map_article_brief(deduped_articles[raw_id]))
+                        if raw_id not in candidate_id_set:
+                            candidate_id_set.add(raw_id)
+                            candidate_ids.append(raw_id)
+                # Nếu model không trả featured_ids hợp lệ, tự lấy 2 bài đầu của track làm ứng viên
+                if not feat_articles:
+                    for fallback_id in track_indices[:2]:
+                        feat_articles.append(_map_article_brief(deduped_articles[fallback_id]))
+                        if fallback_id not in candidate_id_set:
+                            candidate_id_set.add(fallback_id)
+                            candidate_ids.append(fallback_id)
+
+                overview_txt = (f_parsed.get("overview") or "").strip()
+                trend_txt = (f_parsed.get("trend_impact") or "").strip()
+                watch_txt = (f_parsed.get("watchlist") or "").strip()
+                metrics_list = [
+                    str(m).strip() for m in (f_parsed.get("key_metrics") or [])
+                    if str(m).strip()
+                ][:4]
+
+                if overview_txt or metrics_list:
+                    focus_deep_dives.append({
+                        "key": track["key"],
+                        "title": track["title"],
+                        "icon": track["icon"],
+                        "primary_category": track["primary_category"],
+                        "article_count": len(track_indices),
+                        "overview": overview_txt,
+                        "key_metrics": metrics_list,
+                        "trend_impact": trend_txt,
+                        "watchlist": watch_txt,
+                        "featured_articles": feat_articles[:3],
+                    })
+
+                    # Đồng bộ nhận định ngắn vào trụ cột tương ứng của Dashboard
+                    p_cat = track["primary_category"]
+                    short_combined = " ".join(x for x in (overview_txt, watch_txt) if x)
+                    if p_cat not in sector_insights_map and short_combined:
+                        sector_insights_map[p_cat] = short_combined
+                    elif p_cat in sector_insights_map and track["key"] == "fdi" and overview_txt:
+                        # Ghép ngắn gọn góc nhìn FDI vào trụ cột Vĩ mô & Đầu tư
+                        first_sent = overview_txt.split(".")[0].strip()
+                        if first_sent:
+                            sector_insights_map[p_cat] = f"{sector_insights_map[p_cat]} FDI: {first_sent}."
+            except Exception as f_err:
+                print(f"[!] Bỏ qua phân tích trọng tâm '{track['title']}' ({type(f_err).__name__}: {f_err}).")
+
+        # Giai đoạn 2: Phân tích tuần tự các trụ cột bổ trợ còn lại có bài viết
+        covered_primary = {t["primary_category"] for t in FOCUS_TRACKS}
+        other_cats = [
+            cat for cat in category_list
+            if cat not in covered_primary and any(a.get("std_category") == cat for a in deduped_articles)
+        ]
+        if other_cats:
+            print(f"[*] [Bổ trợ] Đang phân tích tuần tự {len(other_cats)} nhóm ngành còn lại...")
+        for cat in other_cats:
+            cat_indices = [i for i, a in enumerate(deduped_articles) if a.get("std_category") == cat][:8]
+            if cat_indices and cat_indices[0] not in candidate_id_set:
+                candidate_id_set.add(cat_indices[0])
+                candidate_ids.append(cat_indices[0])
+
+            def _cat_builder(sum_len, char_cap, _indices=cat_indices, _cat=cat):
+                lines_text, used_ids = _format_lines_from_indices(
+                    deduped_articles, _indices, summary_max_len=sum_len, max_chars=char_cap
+                )
+                prompt = (
+                    f"Phân tích nhóm ngành '{_cat}' dựa trên tin 24h sau, trả về DUY NHẤT JSON:\n"
+                    '{"insight":"2-3 câu rõ ràng: diễn biến chính có số liệu nếu có và điểm đáng chú ý."}\n\n'
+                    + lines_text
+                )
+                return prompt, f"{len(used_ids)} bài"
+
+            try:
+                c_parsed = _call_local_json_safe(
+                    base_url, api_key, model_name, system_instruction,
+                    _cat_builder,
+                    budgets=[(120, 2600), (60, 1600)],
+                    timeout_sec=min(timeout_sec, 120),
+                    max_tokens=360,
+                    enable_thinking=enable_thinking,
+                    log_prefix=f"[Ngành] {cat}",
+                )
+                insight_text = (c_parsed.get("insight") or "").strip()
+                if insight_text:
+                    sector_insights_map[cat] = insight_text
+            except Exception as c_err:
+                print(f"[!] Bỏ qua nhận định ngành '{cat}' ({type(c_err).__name__}: {c_err}).")
+
+        # Bổ sung thêm ứng viên tin nếu chưa đủ 12 bài
+        if len(candidate_ids) < 12:
+            for idx in _select_representative_indices(deduped_articles, category_list, 16):
+                if idx not in candidate_id_set:
+                    candidate_id_set.add(idx)
+                    candidate_ids.append(idx)
+                if len(candidate_ids) >= 14:
+                    break
+
+        # Giai đoạn 3 (Reduce): Tổng hợp Điều hành, Tâm lý, Cơ hội/Rủi ro, Chủ đề nóng & Top 6-8 tin
+        brief_lines = []
+        for fd in focus_deep_dives:
+            metrics_str = "; ".join(fd["key_metrics"][:2])
+            brief_lines.append(
+                f"* {fd['title']}: {fd['overview']}"
+                + (f" Số liệu: {metrics_str}." if metrics_str else "")
+            )
+        for cat in other_cats:
+            if cat in sector_insights_map:
+                brief_lines.append(f"* {cat}: {sector_insights_map[cat]}")
+        synthesized_context = "\n".join(brief_lines)
+
+        def _reduce_builder(sum_len, ctx_cap, cand_cap):
+            ctx_trim = synthesized_context[:ctx_cap]
+            cand_text, used_cands = _format_lines_from_indices(
+                deduped_articles, candidate_ids, summary_max_len=sum_len, max_chars=cand_cap
+            )
+            prompt = (
+                "Dựa trên tổng hợp các mảng và danh sách tin ứng viên dưới đây, hãy viết BẢN TIN ĐIỀU HÀNH "
+                "(ưu tiên trọng tâm Tài chính – Ngân hàng, Đầu tư Công và FDI). Trả về DUY NHẤT JSON:\n"
+                "{\n"
+                '  "market_sentiment": {"label": "Tích cực hoặc Trung tính hoặc Thận trọng", "reason": "1-2 câu lý giải"},\n'
+                '  "executive_summary": "4-5 câu tổng hợp logic bức tranh kinh tế - tài chính - ngân hàng - ĐTC - FDI 24h qua",\n'
+                '  "key_takeaways": ["điểm nhấn 1", "điểm nhấn 2", "điểm nhấn 3", "điểm nhấn 4"],\n'
+                '  "opportunities": ["động lực/cơ hội 1", "động lực/cơ hội 2", "động lực/cơ hội 3"],\n'
+                '  "risks": ["rủi ro/lưu ý 1", "rủi ro/lưu ý 2", "rủi ro/lưu ý 3"],\n'
+                '  "hot_topics": ["chủ đề 1", "chủ đề 2", "chủ đề 3", "chủ đề 4", "chủ đề 5"],\n'
+                '  "top_stories": [{"id": 0, "impact": "Tích cực|Tiêu cực|Trung tính", "affected_sectors": "Ngân hàng, Đầu tư công", "reason": "2 câu phân tích diễn biến và hàm ý"}]\n'
+                "}\n"
+                "Chọn 6-8 tin quan trọng nhất cho top_stories (dùng đúng id trong ngoặc vuông [], ưu tiên Tài chính - Ngân hàng, ĐTC, FDI).\n\n"
+                "TÓM LƯỢC CÁC MẢNG:\n"
+                + ctx_trim
+                + "\n\nDANH SÁCH TIN ỨNG VIÊN:\n"
+                + cand_text
+            )
+            return prompt, f"{len(used_cands)} tin ứng viên"
+
+        try:
+            final_parsed = _call_local_json_safe(
+                base_url, api_key, model_name, system_instruction,
+                _reduce_builder,
+                budgets=[(90, 2000, 1800), (0, 1300, 1200)],
+                timeout_sec=timeout_sec,
+                max_tokens=max_tokens,
+                enable_thinking=enable_thinking,
+                log_prefix="[Tổng hợp cuối] Bản tin Điều hành & Top tin",
+            )
+        except Exception as red_err:
+            print(f"[!] Lượt tổng hợp cuối lỗi ({type(red_err).__name__}: {red_err}) -> Ghép kết quả từ các mảng trọng tâm.")
+            if not focus_deep_dives and not sector_insights_map:
                 raise
+            final_parsed = {
+                "executive_summary": " ".join(fd["overview"] for fd in focus_deep_dives if fd.get("overview")),
+                "key_takeaways": [m for fd in focus_deep_dives for m in fd.get("key_metrics", [])[:2]][:5],
+                "top_stories": [{"id": cid, "reason": "Tin trọng tâm được chọn lọc."} for cid in candidate_ids[:6]],
+            }
 
-        if not raw_text:
-            raise last_err if last_err else ValueError("Phản hồi từ Local AI trống.")
-        cleaned = _strip_thinking_and_extract_json(raw_text)
-        if not cleaned:
-            raise ValueError("Phản hồi từ Local AI trống.")
-        parsed = json.loads(cleaned)
-        if not isinstance(parsed, dict):
-            raise ValueError("Dữ liệu JSON từ Local AI không phải object.")
+        final_parsed["sector_insights"] = [
+            {"category": c, "insight": txt} for c, txt in sector_insights_map.items()
+        ]
 
-        # Lượt 2 (chỉ chạy ở chế độ full): gọi tuần tự từng trụ cột để nhận định sâu, luôn gọn dưới 4096 tokens
-        if local_mode == "full":
-            sector_insights_list = []
-            active_cats = [
-                cat for cat in category_list
-                if any(a.get("std_category") == cat for a in deduped_articles)
-            ]
-            print(f"[*] [Lượt 2/2] Đang viết nhận định chuyên sâu tuần tự cho {len(active_cats)} trụ cột...")
-            for cat in active_cats:
-                cat_articles = [a for a in deduped_articles if a.get("std_category") == cat][:6]
-                cat_lines = []
-                total_c = 0
-                for a in cat_articles:
-                    t = (a.get("title") or "").strip()
-                    if len(t) > 100:
-                        t = t[:97].rstrip() + "..."
-                    s = (a.get("summary") or "").strip()
-                    if len(s) > 80:
-                        s = s[:77].rstrip() + "..."
-                    line = f"- {t}" + (f" — {s}" if s else "")
-                    if cat_lines and total_c + len(line) + 1 > 2200:
-                        break
-                    cat_lines.append(line)
-                    total_c += len(line) + 1
-
-                cat_prompt = (
-                    f"Phân tích nhóm ngành '{cat}' từ các tin 24h sau, trả về DUY NHẤT JSON:\n"
-                    '{"insight":"2 câu ngắn gọn: câu 1 diễn biến chính (có số liệu nếu có), câu 2 điểm cần theo dõi."}\n\n'
-                    + "\n".join(cat_lines)
-                )
-                try:
-                    cat_raw = _call_local_ai_chat(
-                        base_url=base_url,
-                        api_key=api_key,
-                        model=model_name,
-                        system_instruction=system_instruction,
-                        user_prompt=cat_prompt,
-                        timeout_sec=min(timeout_sec, 120),
-                        max_tokens=320,
-                        enable_thinking=enable_thinking,
-                    )
-                    cat_cleaned = _strip_thinking_and_extract_json(cat_raw)
-                    cat_parsed = json.loads(cat_cleaned)
-                    insight_text = (cat_parsed.get("insight") or "").strip() if isinstance(cat_parsed, dict) else ""
-                    if insight_text:
-                        sector_insights_list.append({"category": cat, "insight": insight_text})
-                except Exception as cat_err:
-                    print(f"[!] Bỏ qua nhận định ngành '{cat}' ({type(cat_err).__name__}: {cat_err}).")
-            parsed["sector_insights"] = sector_insights_list
-
-        badge_label = f"local-{local_mode}" if not enable_thinking else f"local-{local_mode}-think"
+        badge_label = "local-deep" if not enable_thinking else "local-deep-think"
         ai_analysis = _format_ai_analysis_result(
-            parsed=parsed,
+            parsed=final_parsed,
             deduped_articles=deduped_articles,
             category_list=category_list,
             original_count=original_count,
@@ -803,10 +1126,14 @@ def _try_local_ai(deduped_articles, category_list, original_count, local_dups_re
             chosen_model=model_name,
             chosen_thinking=badge_label,
             transport="local-ai",
+            focus_deep_dives=focus_deep_dives,
         )
         print(
-            f"[✓] Local AI ({model_name}, mode={local_mode}) hoàn tất: chọn {len(ai_analysis['top_stories'])} tin trọng tâm, "
-            f"{len(ai_analysis['sector_insights'])} nhận định nhóm ngành (đã lọc {local_dups_removed} tin trùng bằng Python)."
+            f"[✓] Local AI ({model_name}, mode=deep) hoàn tất: "
+            f"{len(focus_deep_dives)} mảng trọng tâm (Ngân hàng/ĐTC/FDI), "
+            f"{len(ai_analysis['top_stories'])} tin trọng tâm, "
+            f"{len(ai_analysis['sector_insights'])} nhận định ngành "
+            f"(đã lọc {local_dups_removed} tin trùng bằng Python)."
         )
         return ai_analysis
     except Exception as e:
