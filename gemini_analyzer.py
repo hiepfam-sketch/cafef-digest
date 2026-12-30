@@ -749,6 +749,23 @@ def _is_context_too_long_error(err):
     return "too long" in msg or "maximum number of tokens" in msg or "context length" in msg
 
 
+def _parse_json_lenient(raw_text):
+    """Parse JSON từ Local AI có tự sửa lỗi vặt thường gặp (trailing comma, control char)."""
+    cleaned = _strip_thinking_and_extract_json(raw_text)
+    if not cleaned:
+        raise ValueError("Phản hồi từ Local AI trống.")
+    try:
+        parsed = json.loads(cleaned)
+    except json.JSONDecodeError:
+        # Thử dọn trailing commas trước } hoặc ] và chuẩn hóa dấu ngoặc kép thông minh
+        repaired = re.sub(r",\s*([}\]])", r"\1", cleaned)
+        repaired = repaired.replace("\u201c", '"').replace("\u201d", '"')
+        parsed = json.loads(repaired)
+    if not isinstance(parsed, dict):
+        raise ValueError("Dữ liệu JSON từ Local AI không phải object.")
+    return parsed
+
+
 def _call_local_json_safe(
     base_url,
     api_key,
@@ -762,8 +779,9 @@ def _call_local_json_safe(
     log_prefix="",
 ):
     """
-    Gọi Local AI trả JSON với cơ chế tự rút gọn ngân sách ký tự nếu gặp lỗi vượt quá 4096 tokens.
-    `prompt_builder(*budget)` trả về tuple `(user_prompt, desc_str)`.
+    Gọi Local AI trả JSON với cơ chế:
+    - Tự rút gọn ngân sách ký tự nếu vượt quá 4096 tokens.
+    - Tự thử lại 1 lần nếu model sinh JSON lỗi cú pháp.
     """
     last_err = None
     for attempt_idx, budget in enumerate(budgets, 1):
@@ -781,17 +799,14 @@ def _call_local_json_safe(
                 max_tokens=max_tokens,
                 enable_thinking=enable_thinking,
             )
-            cleaned = _strip_thinking_and_extract_json(raw_text)
-            if not cleaned:
-                raise ValueError("Phản hồi từ Local AI trống.")
-            parsed = json.loads(cleaned)
-            if not isinstance(parsed, dict):
-                raise ValueError("Dữ liệu JSON từ Local AI không phải object.")
-            return parsed
+            return _parse_json_lenient(raw_text)
         except Exception as err:
             last_err = err
             if attempt_idx < len(budgets) and _is_context_too_long_error(err):
                 print("[!] Prompt vượt giới hạn 4096 tokens -> Tự động rút gọn và thử lại...")
+                continue
+            if attempt_idx < len(budgets) and isinstance(err, (json.JSONDecodeError, ValueError)):
+                print(f"[!] Local AI trả JSON chưa hợp lệ ({type(err).__name__}) -> Tự thử lại với bản gọn hơn...")
                 continue
             raise
     raise last_err if last_err else RuntimeError("Local AI không trả về kết quả.")
@@ -1054,7 +1069,7 @@ def _try_local_ai(deduped_articles, category_list, original_count, local_dups_re
                 if len(candidate_ids) >= 14:
                     break
 
-        # Giai đoạn 3 (Reduce): Tổng hợp Điều hành, Tâm lý, Cơ hội/Rủi ro, Chủ đề nóng & Top 6-8 tin
+        # Giai đoạn 3 (Reduce): Tách làm 2 lượt nhỏ độc lập để tránh tràn/cắt cụt JSON trên model 4B
         brief_lines = []
         for fd in focus_deep_dives:
             metrics_str = "; ".join(fd["key_metrics"][:2])
@@ -1067,50 +1082,76 @@ def _try_local_ai(deduped_articles, category_list, original_count, local_dups_re
                 brief_lines.append(f"* {cat}: {sector_insights_map[cat]}")
         synthesized_context = "\n".join(brief_lines)
 
-        def _reduce_builder(sum_len, ctx_cap, cand_cap):
+        final_parsed = {}
+
+        # Lượt 3A: Bản tin Điều hành, Tâm lý, Cơ hội/Rủi ro & Chủ đề nóng
+        def _exec_builder(ctx_cap):
             ctx_trim = synthesized_context[:ctx_cap]
+            prompt = (
+                "Dựa trên tổng hợp các mảng dưới đây, hãy viết BẢN TIN ĐIỀU HÀNH "
+                "(ưu tiên trọng tâm Tài chính – Ngân hàng, Đầu tư Công và FDI). "
+                "Trả về DUY NHẤT 1 JSON hợp lệ (không dùng dấu ngoặc kép \" bên trong nội dung câu):\n"
+                "{\n"
+                '  "market_sentiment": {"label": "Tích cực hoặc Trung tính hoặc Thận trọng", "reason": "1 câu lý giải"},\n'
+                '  "executive_summary": "4 câu tổng hợp logic bức tranh tài chính - ngân hàng - ĐTC - FDI 24h qua",\n'
+                '  "key_takeaways": ["điểm nhấn 1", "điểm nhấn 2", "điểm nhấn 3", "điểm nhấn 4"],\n'
+                '  "opportunities": ["động lực/cơ hội 1", "động lực/cơ hội 2", "động lực/cơ hội 3"],\n'
+                '  "risks": ["rủi ro/lưu ý 1", "rủi ro/lưu ý 2", "rủi ro/lưu ý 3"],\n'
+                '  "hot_topics": ["chủ đề 1", "chủ đề 2", "chủ đề 3", "chủ đề 4", "chủ đề 5"]\n'
+                "}\n\n"
+                "TÓM LƯỢC CÁC MẢNG:\n"
+                + ctx_trim
+            )
+            return prompt, f"{len(brief_lines)} mảng"
+
+        try:
+            exec_parsed = _call_local_json_safe(
+                base_url, api_key, model_name, system_instruction,
+                _exec_builder,
+                budgets=[(2800,), (1800,)],
+                timeout_sec=timeout_sec,
+                max_tokens=896,
+                enable_thinking=enable_thinking,
+                log_prefix="[Tổng hợp 1/2] Bản tin Điều hành, Tâm lý & Cơ hội/Rủi ro",
+            )
+            final_parsed.update(exec_parsed)
+        except Exception as exec_err:
+            print(f"[!] Lượt tổng hợp Điều hành lỗi ({type(exec_err).__name__}: {exec_err}) -> Ghép tóm tắt từ 3 mảng trọng tâm.")
+            final_parsed["executive_summary"] = " ".join(fd["overview"] for fd in focus_deep_dives if fd.get("overview"))
+            final_parsed["key_takeaways"] = [m for fd in focus_deep_dives for m in fd.get("key_metrics", [])[:2]][:5]
+
+        # Lượt 3B: Chốt Top 6 tin quan trọng nhất kèm nhãn tác động & nhóm chịu ảnh hưởng
+        def _top_builder(sum_len, cand_cap):
             cand_text, used_cands = _format_lines_from_indices(
                 deduped_articles, candidate_ids, summary_max_len=sum_len, max_chars=cand_cap
             )
             prompt = (
-                "Dựa trên tổng hợp các mảng và danh sách tin ứng viên dưới đây, hãy viết BẢN TIN ĐIỀU HÀNH "
-                "(ưu tiên trọng tâm Tài chính – Ngân hàng, Đầu tư Công và FDI). Trả về DUY NHẤT JSON:\n"
-                "{\n"
-                '  "market_sentiment": {"label": "Tích cực hoặc Trung tính hoặc Thận trọng", "reason": "1-2 câu lý giải"},\n'
-                '  "executive_summary": "4-5 câu tổng hợp logic bức tranh kinh tế - tài chính - ngân hàng - ĐTC - FDI 24h qua",\n'
-                '  "key_takeaways": ["điểm nhấn 1", "điểm nhấn 2", "điểm nhấn 3", "điểm nhấn 4"],\n'
-                '  "opportunities": ["động lực/cơ hội 1", "động lực/cơ hội 2", "động lực/cơ hội 3"],\n'
-                '  "risks": ["rủi ro/lưu ý 1", "rủi ro/lưu ý 2", "rủi ro/lưu ý 3"],\n'
-                '  "hot_topics": ["chủ đề 1", "chủ đề 2", "chủ đề 3", "chủ đề 4", "chủ đề 5"],\n'
-                '  "top_stories": [{"id": 0, "impact": "Tích cực|Tiêu cực|Trung tính", "affected_sectors": "Ngân hàng, Đầu tư công", "reason": "2 câu phân tích diễn biến và hàm ý"}]\n'
-                "}\n"
-                "Chọn 6-8 tin quan trọng nhất cho top_stories (dùng đúng id trong ngoặc vuông [], ưu tiên Tài chính - Ngân hàng, ĐTC, FDI).\n\n"
-                "TÓM LƯỢC CÁC MẢNG:\n"
-                + ctx_trim
-                + "\n\nDANH SÁCH TIN ỨNG VIÊN:\n"
+                "Chọn 6 tin quan trọng nhất từ danh sách sau (ưu tiên Tài chính – Ngân hàng, Đầu tư Công và FDI). "
+                "Trả về DUY NHẤT 1 JSON hợp lệ (không dùng dấu ngoặc kép \" bên trong câu):\n"
+                '{"top_stories": [{"id": 0, "impact": "Tích cực|Tiêu cực|Trung tính", "affected_sectors": "Ngân hàng, Đầu tư công", "reason": "1-2 câu ngắn nêu diễn biến và hàm ý"}]}\n'
+                "Dùng đúng id số nguyên trong ngoặc vuông [].\n\n"
                 + cand_text
             )
             return prompt, f"{len(used_cands)} tin ứng viên"
 
         try:
-            final_parsed = _call_local_json_safe(
+            top_parsed = _call_local_json_safe(
                 base_url, api_key, model_name, system_instruction,
-                _reduce_builder,
-                budgets=[(90, 2000, 1800), (0, 1300, 1200)],
+                _top_builder,
+                budgets=[(100, 2600), (0, 1600)],
                 timeout_sec=timeout_sec,
-                max_tokens=max_tokens,
+                max_tokens=896,
                 enable_thinking=enable_thinking,
-                log_prefix="[Tổng hợp cuối] Bản tin Điều hành & Top tin",
+                log_prefix="[Tổng hợp 2/2] Chốt Top 6 tin trọng tâm 24h",
             )
-        except Exception as red_err:
-            print(f"[!] Lượt tổng hợp cuối lỗi ({type(red_err).__name__}: {red_err}) -> Ghép kết quả từ các mảng trọng tâm.")
-            if not focus_deep_dives and not sector_insights_map:
-                raise
-            final_parsed = {
-                "executive_summary": " ".join(fd["overview"] for fd in focus_deep_dives if fd.get("overview")),
-                "key_takeaways": [m for fd in focus_deep_dives for m in fd.get("key_metrics", [])[:2]][:5],
-                "top_stories": [{"id": cid, "reason": "Tin trọng tâm được chọn lọc."} for cid in candidate_ids[:6]],
-            }
+            if top_parsed.get("top_stories"):
+                final_parsed["top_stories"] = top_parsed["top_stories"]
+        except Exception as top_err:
+            print(f"[!] Lượt chốt Top tin lỗi ({type(top_err).__name__}: {top_err}) -> Dùng danh sách tin đề cử trọng tâm.")
+            final_parsed["top_stories"] = [
+                {"id": cid, "reason": "Tin trọng tâm được chọn lọc từ các mảng ưu tiên."}
+                for cid in candidate_ids[:6]
+            ]
 
         final_parsed["sector_insights"] = [
             {"category": c, "insight": txt} for c, txt in sector_insights_map.items()
