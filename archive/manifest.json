@@ -1,8 +1,18 @@
 {
-  "updated_at": "2026-12-30T11:14:05.133264+07:00",
-  "latest_date": "2026-12-30",
+  "updated_at": "2026-12-31T07:07:17.164840+07:00",
+  "latest_date": "2026-12-31",
   "retention_days": 365,
   "days": [
+    {
+      "date": "2026-12-31",
+      "display_date": "31/12/2026",
+      "file": "archive/2026-12-31.html",
+      "total_articles": 108,
+      "cafef_count": 31,
+      "baodautu_count": 77,
+      "generated_at": "2026-12-31T07:07:17.164840+07:00",
+      "sentiment": "Thận trọng"
+    },
     {
       "date": "2026-12-30",
       "display_date": "30/12/2026",
