@@ -339,29 +339,6 @@ def _build_ai_summary_html(ai_analysis):
         </div>
         """
 
-    # Nhận định theo nhóm ngành
-    sector_html = ""
-    if sector_insights:
-        sector_cards = ""
-        for cat_name, insight_text in sector_insights.items():
-            icon = STANDARDIZED_CATEGORIES.get(cat_name, {}).get("icon", "📌")
-            cat_esc = html.escape(cat_name)
-            insight_esc = html.escape(str(insight_text))
-            sector_cards += f"""
-            <div class="ai-sector-card" onclick="jumpToCategory('{cat_esc}')" title="Nhấn để lọc chuyên mục này">
-                <div class="ai-sector-title">{icon} {cat_esc}</div>
-                <p class="ai-sector-text">{insight_esc}</p>
-            </div>
-            """
-        sector_html = f"""
-        <div class="ai-block">
-            <h3 class="ai-subtitle">🧭 Nhận định nhanh theo 7 nhóm ngành</h3>
-            <div class="ai-sectors-grid">
-                {sector_cards}
-            </div>
-        </div>
-        """
-
     card_heading = (
         "BẢN TIN PHÂN TÍCH CHUYÊN SÂU AI"
         if focus_deep_dives
@@ -390,7 +367,6 @@ def _build_ai_summary_html(ai_analysis):
                 {focus_html}
                 {takeaways_html}
                 {top_stories_html}
-                {sector_html}
             </div>
         </section>
     """
