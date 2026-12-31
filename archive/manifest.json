@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-31T11:19:53.153654+07:00",
+  "updated_at": "2026-12-31T22:50:28.659660+07:00",
   "latest_date": "2026-12-31",
   "retention_days": 365,
   "days": [
@@ -7,12 +7,10 @@
       "date": "2026-12-31",
       "display_date": "31/12/2026",
       "file": "archive/2026-12-31.html",
-      "total_articles": 109,
-      "cafef_count": 38,
-      "baodautu_count": 71,
-      "generated_at": "2026-12-31T11:19:53.153654+07:00",
-      "sentiment": "Tích cực",
-      "brief": "Thị trường tài chính ghi nhận sự chuyển dịch chiến lược của các ngân hàng lớn khi mở rộng mạng lưới quốc tế tại các trung tâm tài chính như VIFC-HCMC. Đầu tư công cho thấy sự tăng tốc đáng kể về tiến độ giải ngân và quy mô dự án hạ tầng..."
+      "total_articles": 94,
+      "cafef_count": 31,
+      "baodautu_count": 63,
+      "generated_at": "2026-12-31T22:50:28.659660+07:00"
     },
     {
       "date": "2026-12-30",
