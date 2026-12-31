@@ -106,6 +106,7 @@ def _build_ai_summary_html(ai_analysis):
     opportunities = ai_analysis.get("opportunities") or []
     risks = ai_analysis.get("risks") or []
     hot_topics = ai_analysis.get("hot_topics") or []
+    trend_vs_history = ai_analysis.get("trend_vs_history") or []
 
     if not any((exec_summary, takeaways, top_stories, sector_insights, focus_deep_dives)):
         return ""
@@ -149,20 +150,34 @@ def _build_ai_summary_html(ai_analysis):
             </div>
             """
 
-    # Khối Tóm tắt điều hành + Lý giải tâm lý
+    # Khối Tóm tắt điều hành + Lý giải tâm lý + Đối chiếu 3-5 ngày gần đây
     sentiment_reason = ""
     if isinstance(market_sentiment, dict) and market_sentiment.get("reason"):
         sentiment_reason = (
             f'<div class="ai-sentiment-reason"><strong>Đánh giá tâm lý 24h:</strong> '
             f'{_highlight_key_numbers(html.escape(str(market_sentiment.get("reason"))))}</div>'
         )
+    trend_history_html = ""
+    if trend_vs_history:
+        th_li = "".join(
+            f"<li>{_highlight_key_numbers(html.escape(str(t)))}</li>"
+            for t in trend_vs_history if str(t).strip()
+        )
+        if th_li:
+            trend_history_html = f"""
+            <div class="ai-trend-history">
+                <div class="ai-trend-history-title">📈 So với những ngày gần đây:</div>
+                <ul class="ai-trend-history-list">{th_li}</ul>
+            </div>
+            """
     exec_box_html = ""
-    if exec_summary or sentiment_reason:
+    if exec_summary or sentiment_reason or trend_history_html:
         exec_formatted = _highlight_key_numbers(html.escape(exec_summary)).replace("\n", "<br>")
         exec_box_html = f"""
         <div class="ai-exec-box">
             {f'<div class="ai-exec-text"><strong>Tóm tắt điều hành:</strong> {exec_formatted}</div>' if exec_summary else ''}
             {sentiment_reason}
+            {trend_history_html}
         </div>
         """
 
@@ -233,8 +248,14 @@ def _build_ai_summary_html(ai_analysis):
                 for fa in f_articles:
                     src = fa.get("source", "")
                     src_cls = "cafef" if src == "CafeF" else "baodautu"
+                    raw_score = fa.get("score")
+                    score_badge = ""
+                    if isinstance(raw_score, (int, float)):
+                        sc = int(round(raw_score))
+                        sc_cls = "score-high" if sc >= 8 else "score-mid"
+                        score_badge = f'<span class="ai-score-badge {sc_cls}" title="Điểm quan trọng tài chính (0-10)">{sc}/10</span> '
                     l_items += (
-                        f'<li><span class="badge-source {src_cls}">{html.escape(src)}</span> '
+                        f'<li>{score_badge}<span class="badge-source {src_cls}">{html.escape(src)}</span> '
                         f'<a href="{html.escape(fa.get("url", "#"))}" target="_blank" rel="noopener noreferrer">'
                         f'{html.escape(fa.get("title", ""))}</a></li>'
                     )
@@ -2219,6 +2240,58 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             font-weight: 700;
         }}
 
+        .ai-trend-history {{
+            margin-top: 10px;
+            padding-top: 10px;
+            border-top: 1px dashed var(--border-subtle);
+            font-size: 13.5px;
+            color: var(--text-secondary);
+        }}
+
+        .ai-trend-history-title {{
+            font-weight: 700;
+            color: var(--brand-primary);
+            margin-bottom: 4px;
+        }}
+
+        .ai-trend-history-list {{
+            margin: 0;
+            padding-left: 18px;
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+            line-height: 1.5;
+        }}
+
+        .ai-score-badge {{
+            display: inline-block;
+            font-size: 11px;
+            font-weight: 800;
+            padding: 1px 6px;
+            border-radius: var(--radius-sm);
+            vertical-align: middle;
+        }}
+
+        .ai-score-badge.score-high {{
+            background-color: #dcfce7;
+            color: #166534;
+        }}
+
+        .ai-score-badge.score-mid {{
+            background-color: #e0f2fe;
+            color: #0369a1;
+        }}
+
+        [data-theme="dark"] .ai-score-badge.score-high {{
+            background-color: rgba(34, 197, 94, 0.2);
+            color: #86efac;
+        }}
+
+        [data-theme="dark"] .ai-score-badge.score-mid {{
+            background-color: rgba(56, 189, 248, 0.2);
+            color: #7dd3fc;
+        }}
+
         @media print {{
             .ai-collapse-btn, .ai-topics-row, .history-nav, .archive-banner {{
                 display: none !important;
@@ -2990,10 +3063,23 @@ def update_archive_manifest(
 
     # 3. Cập nhật bản ghi của ngày hiện tại
     sentiment_label = ""
+    daily_brief = ""
     if isinstance(ai_analysis, dict):
         ms = ai_analysis.get("market_sentiment")
         if isinstance(ms, dict) and ms.get("label"):
             sentiment_label = str(ms.get("label")).strip()
+        exec_sum = (ai_analysis.get("executive_summary") or "").strip()
+        if exec_sum:
+            daily_brief = " ".join(exec_sum.split())
+        elif ai_analysis.get("focus_deep_dives"):
+            parts = []
+            for fd in (ai_analysis.get("focus_deep_dives") or [])[:3]:
+                ov = (fd.get("overview") or "").strip()
+                if ov:
+                    parts.append(ov.split(".")[0].strip())
+            daily_brief = ". ".join(parts)
+        if len(daily_brief) > 240:
+            daily_brief = daily_brief[:237].rstrip() + "..."
 
     entry = {
         "date": date_str,
@@ -3006,6 +3092,8 @@ def update_archive_manifest(
     }
     if sentiment_label:
         entry["sentiment"] = sentiment_label
+    if daily_brief:
+        entry["brief"] = daily_brief
     days_by_date[date_str] = entry
 
     # 4. Sắp xếp mới nhất trước và dọn các ngày vượt quá retention_days

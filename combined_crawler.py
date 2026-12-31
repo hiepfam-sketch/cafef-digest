@@ -928,12 +928,15 @@ def main():
 
     articles, cafef_cnt, baodautu_cnt = crawl_and_combine_all(hours=args.hours)
     if articles:
+        today_str = datetime.now(VN_TZ).strftime('%Y-%m-%d')
         ai_analysis = None
         if not args.no_ai:
             articles, ai_analysis = analyze_articles_with_gemini(
                 articles,
                 categories=list(STANDARDIZED_CATEGORIES.keys()),
                 thinking_level=args.thinking_level,
+                history_dir=args.output_dir,
+                current_date_str=today_str,
             )
             if ai_analysis:
                 cafef_cnt = sum(1 for a in articles if a.get('source') == 'CafeF')

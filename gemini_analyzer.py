@@ -627,6 +627,10 @@ def _format_ai_analysis_result(
         str(k).strip() for k in (parsed.get("hot_topics") or [])
         if str(k).strip()
     ][:8]
+    trend_vs_history = [
+        str(k).strip() for k in (parsed.get("trend_vs_history") or [])
+        if str(k).strip()
+    ][:4]
 
     raw_sentiment = parsed.get("market_sentiment")
     market_sentiment = None
@@ -658,9 +662,76 @@ def _format_ai_analysis_result(
         result["risks"] = risks
     if hot_topics:
         result["hot_topics"] = hot_topics
+    if trend_vs_history:
+        result["trend_vs_history"] = trend_vs_history
     if focus_deep_dives:
         result["focus_deep_dives"] = focus_deep_dives
     return result
+
+
+def _normalize_score(raw_score):
+    """Chuẩn hóa điểm quan trọng tài chính về số nguyên 0..10 (trả về None nếu không hợp lệ)."""
+    if raw_score is None or isinstance(raw_score, bool):
+        return None
+    if isinstance(raw_score, (int, float)):
+        val = int(round(raw_score))
+        return max(0, min(10, val))
+    s = str(raw_score).strip()
+    m = re.search(r'\d+', s)
+    if not m:
+        return None
+    val = int(m.group(0))
+    return max(0, min(10, val))
+
+
+def _load_recent_history_context(history_dir, current_date_str=None, max_days=5, max_chars=900):
+    """
+    Đọc `archive/manifest.json` và trích tóm tắt siêu gọn của 3-5 ngày trước đó
+    để đối chiếu diễn biến (giới hạn chặt ký tự cho Fold 5 4096 tokens).
+    Trả về `(history_text, days_loaded)`.
+    """
+    if not history_dir:
+        return "", 0
+    manifest_path = os.path.join(history_dir, "archive", "manifest.json")
+    if not os.path.isfile(manifest_path):
+        manifest_path = os.path.join(history_dir, "manifest.json")
+    if not os.path.isfile(manifest_path):
+        return "", 0
+
+    try:
+        with open(manifest_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return "", 0
+
+    today_str = (current_date_str or datetime.now(VN_TZ).strftime("%Y-%m-%d")).strip()
+    days = data.get("days") or []
+    lines = []
+    total_chars = 0
+
+    for item in days:
+        if not isinstance(item, dict):
+            continue
+        d_key = str(item.get("date") or "").strip()
+        if not d_key or d_key >= today_str:
+            continue
+        brief = (item.get("brief") or "").strip()
+        if not brief:
+            continue
+        if len(brief) > 200:
+            brief = brief[:197].rstrip() + "..."
+        disp = (item.get("display_date") or d_key).strip()
+        sent = (item.get("sentiment") or "").strip()
+        sent_part = f" ({sent})" if sent else ""
+        line = f"- {disp}{sent_part}: {brief}"
+        if lines and total_chars + len(line) + 1 > max_chars:
+            break
+        lines.append(line)
+        total_chars += len(line) + 1
+        if len(lines) >= max_days:
+            break
+
+    return "\n".join(lines), len(lines)
 
 
 def _format_lines_from_indices(articles, indices, summary_max_len=140, max_chars=3600):
@@ -812,7 +883,14 @@ def _call_local_json_safe(
     raise last_err if last_err else RuntimeError("Local AI không trả về kết quả.")
 
 
-def _try_local_ai(deduped_articles, category_list, original_count, local_dups_removed):
+def _try_local_ai(
+    deduped_articles,
+    category_list,
+    original_count,
+    local_dups_removed,
+    history_dir=None,
+    current_date_str=None,
+):
     """
     Phân tích bằng Fold 5 Local AI (OpenAI-compatible, giới hạn ngữ cảnh 4096 tokens/lượt).
     Hỗ trợ 2 chế độ qua `LOCAL_AI_MODE`:
@@ -942,15 +1020,20 @@ def _try_local_ai(deduped_articles, category_list, original_count, local_dups_re
                 )
                 prompt = (
                     f"Phân tích CHUYÊN SÂU mảng '{_track['title']}' tập trung vào: {_track['focus_hint']}.\n"
+                    "Chấm điểm từng bài đáng chú ý theo thang 0-10 (học từ rubric tài chính):\n"
+                    "- 9-10: Tác động hệ thống (chính sách tiền tệ/tài khóa, nghị định mới, số liệu ĐTC/FDI toàn quốc).\n"
+                    "- 7-8: Quan trọng (dự án hạ tầng/FDI lớn, điều chỉnh lãi suất/tín dụng diện rộng, thương vụ lớn).\n"
+                    "- 5-6: Hữu ích (diễn biến cụ thể của doanh nghiệp/địa phương có số liệu rõ).\n"
+                    "- 0-4: Nhiễu / tin PR / khuyến mãi / biến động lặt vặt -> LOẠI BỎ khỏi featured_items.\n"
                     "Trả về DUY NHẤT JSON đúng cấu trúc:\n"
                     "{\n"
                     '  "overview": "3-4 câu tổng quan chi tiết bám sát số liệu/dự án thực tế trong danh sách",\n'
                     '  "key_metrics": ["số liệu/sự kiện nổi bật 1", "số liệu/sự kiện nổi bật 2", "số liệu/sự kiện nổi bật 3"],\n'
                     '  "trend_impact": "2 câu phân tích xu hướng và tác động tới dòng vốn, thị trường hoặc doanh nghiệp",\n'
                     '  "watchlist": "1-2 câu nêu rõ tín hiệu hoặc mốc cần theo dõi tiếp",\n'
-                    '  "featured_ids": [0, 1, 2]\n'
+                    '  "featured_items": [{"id": 0, "score": 9}, {"id": 1, "score": 8}, {"id": 2, "score": 7}]\n'
                     "}\n"
-                    "Lưu ý: featured_ids là 2-3 số nguyên id trong ngoặc vuông [] của các bài quan trọng nhất.\n\n"
+                    "Lưu ý: chỉ giữ 2-4 bài có score >= 5 trong featured_items, dùng đúng số nguyên id trong ngoặc vuông [].\n\n"
                     + lines_text
                 )
                 return prompt, f"{len(used_ids)} bài trọng tâm"
@@ -959,24 +1042,62 @@ def _try_local_ai(deduped_articles, category_list, original_count, local_dups_re
                 f_parsed = _call_local_json_safe(
                     base_url, api_key, model_name, system_instruction,
                     _focus_builder,
-                    budgets=[(150, 3600), (80, 2400)],
+                    budgets=[(150, 3400), (80, 2200)],
                     timeout_sec=min(timeout_sec, 180),
-                    max_tokens=768,
+                    max_tokens=800,
                     enable_thinking=enable_thinking,
                     log_prefix=f"[Trọng tâm {t_idx}/3] {track['title']}",
                 )
-                feat_articles = []
+                scored_candidates = []
                 seen_f = set()
-                for raw_id in f_parsed.get("featured_ids") or []:
+                dropped_noise = 0
+                raw_items = f_parsed.get("featured_items") or []
+                for it in raw_items:
+                    if not isinstance(it, dict):
+                        continue
+                    raw_id = it.get("id")
                     if isinstance(raw_id, str) and raw_id.strip().isdigit():
                         raw_id = int(raw_id.strip())
-                    if isinstance(raw_id, int) and 0 <= raw_id < len(deduped_articles) and raw_id not in seen_f:
-                        seen_f.add(raw_id)
-                        feat_articles.append(_map_article_brief(deduped_articles[raw_id]))
-                        if raw_id not in candidate_id_set:
-                            candidate_id_set.add(raw_id)
-                            candidate_ids.append(raw_id)
-                # Nếu model không trả featured_ids hợp lệ, tự lấy 2 bài đầu của track làm ứng viên
+                    if not (isinstance(raw_id, int) and 0 <= raw_id < len(deduped_articles)) or raw_id in seen_f:
+                        continue
+                    seen_f.add(raw_id)
+                    score = _normalize_score(it.get("score"))
+                    if score is not None and score <= 4:
+                        dropped_noise += 1
+                    scored_candidates.append((raw_id, score))
+
+                # Tương thích ngược nếu model trả featured_ids dạng mảng số nguyên
+                if not scored_candidates:
+                    for raw_id in f_parsed.get("featured_ids") or []:
+                        if isinstance(raw_id, str) and raw_id.strip().isdigit():
+                            raw_id = int(raw_id.strip())
+                        if isinstance(raw_id, int) and 0 <= raw_id < len(deduped_articles) and raw_id not in seen_f:
+                            seen_f.add(raw_id)
+                            scored_candidates.append((raw_id, None))
+
+                # Ưu tiên giữ bài score >= 5 (loại tin nhiễu/PR <= 4); sắp xếp giảm dần theo điểm
+                kept_candidates = [c for c in scored_candidates if c[1] is None or c[1] >= 5]
+                if not kept_candidates and scored_candidates:
+                    # Nếu model chấm tất cả <= 4 thì vẫn giữ bài cao điểm nhất để không trống khung
+                    scored_candidates.sort(key=lambda x: x[1] if x[1] is not None else -1, reverse=True)
+                    kept_candidates = scored_candidates[:2]
+                else:
+                    kept_candidates.sort(key=lambda x: x[1] if x[1] is not None else 5, reverse=True)
+
+                if dropped_noise > 0:
+                    print(f"    -> Đã lọc {dropped_noise} tin điểm thấp (≤4/10, nhiễu/PR) khỏi mục '{track['title']}'.")
+
+                feat_articles = []
+                for raw_id, score in kept_candidates[:3]:
+                    brief = _map_article_brief(deduped_articles[raw_id])
+                    if score is not None:
+                        brief["score"] = score
+                    feat_articles.append(brief)
+                    if raw_id not in candidate_id_set:
+                        candidate_id_set.add(raw_id)
+                        candidate_ids.append(raw_id)
+
+                # Nếu model không trả bài hợp lệ, tự lấy 2 bài đầu của track làm ứng viên
                 if not feat_articles:
                     for fallback_id in track_indices[:2]:
                         feat_articles.append(_map_article_brief(deduped_articles[fallback_id]))
@@ -1084,9 +1205,26 @@ def _try_local_ai(deduped_articles, category_list, original_count, local_dups_re
 
         final_parsed = {}
 
-        # Lượt 3A: Bản tin Điều hành, Tâm lý, Cơ hội/Rủi ro & Chủ đề nóng
+        # Lượt 3A: Bản tin Điều hành, Tâm lý, Cơ hội/Rủi ro, Chủ đề nóng & Đối chiếu lịch sử 3-5 ngày
+        history_text, history_days_cnt = _load_recent_history_context(
+            history_dir=history_dir,
+            current_date_str=current_date_str,
+            max_days=5,
+            max_chars=900,
+        )
+        if history_days_cnt > 0:
+            print(f"[*] Đã nạp bối cảnh {history_days_cnt} ngày gần nhất từ archive/manifest.json để đối chiếu.")
+
         def _exec_builder(ctx_cap):
             ctx_trim = synthesized_context[:ctx_cap]
+            history_block = (
+                "\n\nDIỄN BIẾN 3-5 NGÀY GẦN ĐÂY (để đối chiếu xu hướng):\n" + history_text
+                if history_text else ""
+            )
+            trend_field = (
+                '  "trend_vs_history": ["2-3 gạch đầu dòng ngắn nêu xu hướng tiếp diễn/tăng tốc hoặc điểm mới/đảo chiều so với những ngày qua"],\n'
+                if history_text else ""
+            )
             prompt = (
                 "Dựa trên tổng hợp các mảng dưới đây, hãy viết BẢN TIN ĐIỀU HÀNH "
                 "(ưu tiên trọng tâm Tài chính – Ngân hàng, Đầu tư Công và FDI). "
@@ -1094,23 +1232,26 @@ def _try_local_ai(deduped_articles, category_list, original_count, local_dups_re
                 "{\n"
                 '  "market_sentiment": {"label": "Tích cực hoặc Trung tính hoặc Thận trọng", "reason": "1 câu lý giải"},\n'
                 '  "executive_summary": "4 câu tổng hợp logic bức tranh tài chính - ngân hàng - ĐTC - FDI 24h qua",\n'
+                + trend_field +
                 '  "key_takeaways": ["điểm nhấn 1", "điểm nhấn 2", "điểm nhấn 3", "điểm nhấn 4"],\n'
                 '  "opportunities": ["động lực/cơ hội 1", "động lực/cơ hội 2", "động lực/cơ hội 3"],\n'
                 '  "risks": ["rủi ro/lưu ý 1", "rủi ro/lưu ý 2", "rủi ro/lưu ý 3"],\n'
                 '  "hot_topics": ["chủ đề 1", "chủ đề 2", "chủ đề 3", "chủ đề 4", "chủ đề 5"]\n'
                 "}\n\n"
-                "TÓM LƯỢC CÁC MẢNG:\n"
+                "TÓM LƯỢC CÁC MẢNG HÔM NAY:\n"
                 + ctx_trim
+                + history_block
             )
-            return prompt, f"{len(brief_lines)} mảng"
+            label_info = f"{len(brief_lines)} mảng" + (f" + {history_days_cnt} ngày cũ" if history_days_cnt else "")
+            return prompt, label_info
 
         try:
             exec_parsed = _call_local_json_safe(
                 base_url, api_key, model_name, system_instruction,
                 _exec_builder,
-                budgets=[(2800,), (1800,)],
+                budgets=[(2400,), (1600,)],
                 timeout_sec=timeout_sec,
-                max_tokens=896,
+                max_tokens=960,
                 enable_thinking=enable_thinking,
                 log_prefix="[Tổng hợp 1/2] Bản tin Điều hành, Tâm lý & Cơ hội/Rủi ro",
             )
@@ -1188,6 +1329,8 @@ def analyze_articles_with_gemini(
     thinking_level=None,
     model=None,
     timeout_sec=DEFAULT_TIMEOUT_SEC,
+    history_dir=None,
+    current_date_str=None,
 ):
     """
     1. Lọc tin trùng tiêu đề bằng Python thuần (~0.05s, 0 token).
@@ -1216,7 +1359,14 @@ def analyze_articles_with_gemini(
     use_local_ai = bool(local_ai_url) and local_ai_enabled_flag not in ("0", "false", "no")
 
     if use_local_ai:
-        local_result = _try_local_ai(deduped_articles, category_list, original_count, local_dups_removed)
+        local_result = _try_local_ai(
+            deduped_articles,
+            category_list,
+            original_count,
+            local_dups_removed,
+            history_dir=history_dir,
+            current_date_str=current_date_str,
+        )
         if local_result is not None:
             return deduped_articles, local_result
 
