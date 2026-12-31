@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-31T10:54:24.237855+07:00",
+  "updated_at": "2026-12-31T11:19:53.153654+07:00",
   "latest_date": "2026-12-31",
   "retention_days": 365,
   "days": [
@@ -7,12 +7,12 @@
       "date": "2026-12-31",
       "display_date": "31/12/2026",
       "file": "archive/2026-12-31.html",
-      "total_articles": 114,
-      "cafef_count": 37,
-      "baodautu_count": 77,
-      "generated_at": "2026-12-31T10:54:24.237855+07:00",
+      "total_articles": 109,
+      "cafef_count": 38,
+      "baodautu_count": 71,
+      "generated_at": "2026-12-31T11:19:53.153654+07:00",
       "sentiment": "Tích cực",
-      "brief": "Thị trường tài chính ghi nhận tín hiệu lạc quan với sự xuất hiện của các doanh nghiệp lớn chào sàn HOSE và các giao dịch M&A quy mô lớn được kỳ vọng. Đầu tư công đang tăng tốc mạnh mẽ tại các địa phương trọng điểm như Đà Nẵng và Quảng Tr..."
+      "brief": "Thị trường tài chính ghi nhận sự chuyển dịch chiến lược của các ngân hàng lớn khi mở rộng mạng lưới quốc tế tại các trung tâm tài chính như VIFC-HCMC. Đầu tư công cho thấy sự tăng tốc đáng kể về tiến độ giải ngân và quy mô dự án hạ tầng..."
     },
     {
       "date": "2026-12-30",
