@@ -1,8 +1,19 @@
 {
-  "updated_at": "2026-12-31T22:50:28.659660+07:00",
-  "latest_date": "2026-12-31",
+  "updated_at": "2027-01-01T07:06:15.803118+07:00",
+  "latest_date": "2027-01-01",
   "retention_days": 365,
   "days": [
+    {
+      "date": "2027-01-01",
+      "display_date": "01/01/2027",
+      "file": "archive/2027-01-01.html",
+      "total_articles": 92,
+      "cafef_count": 29,
+      "baodautu_count": 63,
+      "generated_at": "2027-01-01T07:06:15.803118+07:00",
+      "sentiment": "Tích cực",
+      "brief": "Thị trường tài chính ghi nhận sự ổn định với VN-Index kết năm 2026 ở mức 1.579 điểm, đồng thời dòng vốn ngoại bắt đầu quay trở lại các cổ phiếu ngân hàng. Về đầu tư công, các địa phương như Quảng Trị và Bắc Ninh đang tích cực tháo gỡ vướ..."
+    },
     {
       "date": "2026-12-31",
       "display_date": "31/12/2026",
