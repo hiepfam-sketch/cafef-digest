@@ -12,7 +12,8 @@ import re
 import html
 import json
 import argparse
-from datetime import datetime, timezone, timedelta
+import calendar
+from datetime import datetime, date, timezone, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -61,8 +62,82 @@ def is_excluded_article(article):
             return True
     return False
 
-def get_recent_sitemap_urls():
-    """Lấy danh sách các sitemap mới nhất từ sitemap.xml của CafeF"""
+def _parse_sitemap_date_range(loc):
+    """
+    Trích xuất khoảng ngày `(start_date, end_date)` từ URL sitemap CafeF.
+    Hỗ trợ các dạng:
+    - `sitemaps-2026-12-26-31.xml`
+    - `sitemaps-2026-12-01.xml`
+    - `sitemaps-2026-12.xml`
+    Trả về None nếu không khớp.
+    """
+    m = re.search(r'sitemaps-(\d{4})-(\d{1,2})-(\d{1,2})-(\d{1,2})\.xml', loc, re.I)
+    if m:
+        y, mo, d1, d2 = int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4))
+        if 1 <= mo <= 12:
+            last_day = calendar.monthrange(y, mo)[1]
+            d1_c = max(1, min(d1, last_day))
+            d2_c = max(d1_c, min(d2, last_day))
+            return date(y, mo, d1_c), date(y, mo, d2_c)
+        return None
+
+    m = re.search(r'sitemaps-(\d{4})-(\d{1,2})-(\d{1,2})\.xml', loc, re.I)
+    if m:
+        y, mo, d1 = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if 1 <= mo <= 12:
+            last_day = calendar.monthrange(y, mo)[1]
+            d1_c = max(1, min(d1, last_day))
+            d_obj = date(y, mo, d1_c)
+            return d_obj, d_obj
+        return None
+
+    m = re.search(r'sitemaps-(\d{4})-(\d{1,2})\.xml', loc, re.I)
+    if m:
+        y, mo = int(m.group(1)), int(m.group(2))
+        if 1 <= mo <= 12:
+            last_day = calendar.monthrange(y, mo)[1]
+            return date(y, mo, 1), date(y, mo, last_day)
+    return None
+
+
+def select_sitemaps_for_window(sitemap_locs, cutoff_time, now_time=None):
+    """
+    Chọn tất cả các sitemap giao với khoảng `[cutoff_time, now_time]`
+    (kèm `google-news-sitemap` và `latest-news`), xử lý chuẩn cả ngày mùng 1 đầu tháng/đầu năm.
+    """
+    now_dt = now_time or datetime.now(VN_TZ)
+    start_window = cutoff_time.date()
+    end_window = now_dt.date()
+
+    selected = []
+    seen = set()
+
+    def _add(url):
+        if url and url not in seen:
+            seen.add(url)
+            selected.append(url)
+
+    for raw_loc in sitemap_locs:
+        loc = (raw_loc or '').strip()
+        if not loc:
+            continue
+        if 'google-news-sitemap' in loc or 'latest-news' in loc:
+            _add(loc)
+            continue
+        if 'sitemaps-' in loc:
+            dr = _parse_sitemap_date_range(loc)
+            if dr is not None:
+                s_date, e_date = dr
+                if s_date <= end_window and e_date >= start_window:
+                    _add(loc)
+
+    return selected
+
+
+def get_recent_sitemap_urls(cutoff_time=None, now_time=None):
+    """Lấy danh sách tất cả các sitemap CafeF giao với khung thời gian cần quét."""
+    now_dt = now_time or datetime.now(VN_TZ)
+    cut_dt = cutoff_time or (now_dt - timedelta(hours=24))
     index_url = 'https://cafef.vn/sitemap.xml'
     req = urllib.request.Request(index_url, headers={'User-Agent': USER_AGENT})
     candidate_sitemaps = []
@@ -70,18 +145,17 @@ def get_recent_sitemap_urls():
         with urllib.request.urlopen(req, timeout=10) as resp:
             root = ET.fromstring(resp.read())
         ns = {'sm': 'http://www.sitemaps.org/schemas/sitemap/0.9'}
-        sitemaps = root.findall('sm:sitemap', ns)
-        
-        for s in sitemaps:
-            loc_el = s.find('sm:loc', ns)
-            if loc_el is not None and loc_el.text:
-                loc = loc_el.text.strip()
-                if 'google-news-sitemap' in loc or 'latest-news' in loc:
-                    candidate_sitemaps.append(loc)
-                elif 'sitemaps-' in loc and len(candidate_sitemaps) < 6:
-                    candidate_sitemaps.append(loc)
+        locs = [
+            el.text.strip()
+            for s in root.findall('sm:sitemap', ns)
+            for el in [s.find('sm:loc', ns)]
+            if el is not None and el.text
+        ]
+        candidate_sitemaps = select_sitemaps_for_window(locs, cut_dt, now_dt)
     except Exception as e:
         print(f"[!] Lỗi khi đọc index sitemap: {e}")
+
+    if not candidate_sitemaps:
         candidate_sitemaps = [
             'https://cafef.vn/google-news-sitemap.xml',
             'https://cafef.vn/latest-news-sitemap.xml'
@@ -213,11 +287,11 @@ def crawl_cafef_news(hours=24, max_workers=25):
 
     print(f"[*] Thu thập tin tức CafeF từ: {cutoff_time.strftime('%Y-%m-%d %H:%M:%S %Z')} đến {now.strftime('%Y-%m-%d %H:%M:%S %Z')}")
 
-    sitemaps = get_recent_sitemap_urls()
-    print(f"[*] Quét {len(sitemaps)} sitemaps để lọc bài viết...")
+    sitemaps = get_recent_sitemap_urls(cutoff_time=cutoff_time, now_time=now)
+    print(f"[*] Quét {len(sitemaps)} sitemaps giao với khung {hours}h: {', '.join(os.path.basename(s) for s in sitemaps)}")
 
     all_articles = {}
-    with ThreadPoolExecutor(max_workers=min(len(sitemaps), 10)) as executor:
+    with ThreadPoolExecutor(max_workers=max(1, min(len(sitemaps), 10))) as executor:
         futures = [executor.submit(parse_sitemap, s, cutoff_time) for s in sitemaps]
         for f in as_completed(futures):
             all_articles.update(f.result())
@@ -230,6 +304,7 @@ def crawl_cafef_news(hours=24, max_workers=25):
 
     print(f"[*] Đang tải chi tiết bài viết với {max_workers} threads...")
     enriched_articles = []
+    fetch_errors = 0
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         futures = {executor.submit(fetch_article_detail, a): a for a in article_list}
         for future in as_completed(futures):
@@ -237,15 +312,25 @@ def crawl_cafef_news(hours=24, max_workers=25):
                 res = future.result()
                 enriched_articles.append(res)
             except Exception:
-                pass
+                fetch_errors += 1
 
     # Lọc bỏ hoàn toàn các chuyên mục không mong muốn (Sống, Lifestyle)
     filtered_articles = [a for a in enriched_articles if not is_excluded_article(a)]
     filtered_articles.sort(key=lambda x: x['pub_date'], reverse=True)
-    
+
     excluded_count = len(enriched_articles) - len(filtered_articles)
     print(f"[*] Đã lọc bỏ chuyên mục Sống & Lifestyle ({excluded_count} bài).")
-    print(f"[✓] Còn lại {len(filtered_articles)} bài viết chuyên sâu về Tài chính - Kinh tế - Doanh nghiệp.")
+    if filtered_articles:
+        oldest_dt = filtered_articles[-1]['pub_date']
+        cov_hours = max(0.0, (now - oldest_dt).total_seconds() / 3600.0)
+        print(
+            f"[✓] Còn lại {len(filtered_articles)} bài viết chuyên sâu về Tài chính - Kinh tế - Doanh nghiệp "
+            f"(bài cũ nhất: {oldest_dt.strftime('%H:%M %d/%m')} — phủ {cov_hours:.1f}h"
+            + (f", lỗi tải: {fetch_errors}" if fetch_errors else "")
+            + ")."
+        )
+    else:
+        print(f"[✓] Còn lại 0 bài viết chuyên sâu về Tài chính - Kinh tế - Doanh nghiệp.")
     return filtered_articles
 
 def group_by_category(articles):

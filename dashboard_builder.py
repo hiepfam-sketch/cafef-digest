@@ -69,8 +69,60 @@ STANDARDIZED_CATEGORIES = {
         "icon": "🛍️",
         "keywords": ["thị trường", "tiêu dùng", "hàng hóa", "giá cả", "ô tô", "xe máy", "bán lẻ"],
         "overview": "Diễn biến giá cả các mặt hàng thiết yếu, xu hướng tiêu dùng thông minh và thị trường bán lẻ, phương tiện giao thông trong nước."
+    },
+    "Khác": {
+        "icon": "🗂️",
+        "keywords": [],
+        "overview": "Các tin tức xã hội, pháp luật, đời sống hoặc ngoài 7 nhóm kinh tế - tài chính chính."
     }
 }
+
+_TOPIC_STOPWORDS = {
+    "và", "của", "tại", "cho", "với", "trong", "các", "những", "về", "từ", "đến",
+    "năm", "tháng", "ngày", "mới", "tăng", "giảm", "mạnh", "cao", "thấp", "việt", "nam",
+    "kinh", "tế", "thị", "trường", "doanh", "nghiệp", "đầu", "tư", "tài", "chính",
+}
+
+
+def _match_topic_article_ids(topic, articles):
+    """
+    Khớp chủ đề nóng với danh sách mã bài (index trong `articles`) theo cụm nguyên hoặc từ khóa đặc trưng.
+    Bảo đảm bấm chip Chủ đề nóng không bao giờ ra 0 kết quả.
+    """
+    if not topic or not articles:
+        return []
+    t_low = " ".join(str(topic).strip().lower().split())
+    if not t_low:
+        return []
+
+    exact_ids = []
+    for idx, art in enumerate(articles):
+        blob = f"{art.get('title', '')} {art.get('summary', '')}".lower()
+        if t_low in blob:
+            exact_ids.append(idx)
+    if exact_ids:
+        return exact_ids
+
+    # Nếu cụm dài không khớp nguyên văn, tách từ khóa có nghĩa (>= 2 ký tự, bỏ stopword)
+    tokens = [
+        tok for tok in re.findall(r'[\w-]+', t_low)
+        if len(tok) >= 2 and tok not in _TOPIC_STOPWORDS
+    ]
+    if not tokens:
+        tokens = [tok for tok in re.findall(r'[\w-]+', t_low) if len(tok) >= 2]
+    if not tokens:
+        return []
+
+    min_hits = 2 if len(tokens) >= 2 else 1
+    scored = []
+    for idx, art in enumerate(articles):
+        blob = f"{art.get('title', '')} {art.get('summary', '')}".lower()
+        hits = sum(1 for tok in tokens if re.search(r'(?<!\w)' + re.escape(tok) + r'(?!\w)', blob))
+        if hits >= min_hits:
+            scored.append((hits, idx))
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    return [idx for _, idx in scored]
+
 
 def _sentiment_badge_meta(label):
     """Trả về (css_class, icon) cho nhãn tâm lý thị trường."""
@@ -92,8 +144,8 @@ def _impact_badge_meta(label):
     return "impact-neutral", "➖"
 
 
-def _build_ai_summary_html(ai_analysis):
-    """Tạo khối HTML 'Bản tin Phân tích Chuyên sâu AI' trực quan ở đầu Dashboard."""
+def _build_ai_summary_html(ai_analysis, articles=None):
+    """Tạo khối HTML 'Bản tin Nhận định Tổng hợp AI' duy nhất, gọn gàng ở đầu Dashboard."""
     if not ai_analysis or not isinstance(ai_analysis, dict):
         return ""
 
@@ -128,7 +180,7 @@ def _build_ai_summary_html(ai_analysis):
     if cats_refined > 0:
         meta_badges.append(f'<span class="ai-badge ai-badge-clean">🏷️ Chuẩn hóa {cats_refined} chuyên mục</span>')
 
-    # Thanh Chủ đề nóng (bấm để tìm kiếm nhanh)
+    # Thanh Chủ đề nóng: gắn sẵn mã bài khớp, ẩn hoàn toàn nếu không khớp bài nào
     hot_topics_html = ""
     if hot_topics:
         chips = []
@@ -136,11 +188,15 @@ def _build_ai_summary_html(ai_analysis):
             t_str = str(topic).strip()
             if not t_str:
                 continue
+            matched_ids = _match_topic_article_ids(t_str, articles) if articles is not None else []
+            if articles is not None and not matched_ids:
+                continue
             t_esc = html.escape(t_str)
-            t_js = json.dumps(t_str, ensure_ascii=False)
+            ids_str = ",".join(str(i) for i in matched_ids)
+            cnt_badge = f' <span class="topic-cnt">{len(matched_ids)}</span>' if matched_ids else ""
             chips.append(
-                f'<button type="button" class="ai-topic-chip" onclick=\'searchHotTopic({html.escape(t_js)})\'>'
-                f'#{t_esc}</button>'
+                f'<button type="button" class="ai-topic-chip" data-topic="{t_esc}" data-ids="{ids_str}" '
+                f'onclick="filterByTopicChip(this)">#{t_esc}{cnt_badge}</button>'
             )
         if chips:
             hot_topics_html = f"""
@@ -285,12 +341,47 @@ def _build_ai_summary_html(ai_analysis):
 
         focus_html = f"""
         <div class="ai-block">
-            <h3 class="ai-subtitle">🎯 Phân tích Chuyên sâu Trọng tâm: Tài chính – Ngân hàng &amp; Đầu tư (ĐTC / FDI)</h3>
-            <div class="ai-focus-grid">
+            <div class="ai-focus-section-head">
+                <h3 class="ai-subtitle" style="margin-bottom: 0;">🎯 Phân tích Chuyên sâu Trọng tâm: Tài chính – Ngân hàng &amp; Đầu tư (ĐTC / FDI)</h3>
+                <button type="button" class="ai-focus-mobile-toggle" id="aiFocusMobileToggle" onclick="toggleAiFocusMobile()">
+                    Xem chi tiết 3 mảng ▼
+                </button>
+            </div>
+            <div class="ai-focus-grid" id="aiFocusGrid">
                 {focus_cards}
             </div>
         </div>
         """
+
+    # Gộp gọn "Điểm tin các lĩnh vực khác" (5 ngành bổ trợ ngoài 3 mảng trọng tâm) vào ngay trong khối Nhận định
+    other_sectors_html = ""
+    if sector_insights:
+        focus_primary_cats = {
+            str(fd.get("primary_category") or "") for fd in focus_deep_dives
+        }
+        other_items = []
+        for cat_name, insight_text in sector_insights.items():
+            if cat_name in focus_primary_cats or cat_name == "Khác":
+                continue
+            txt = str(insight_text or "").strip()
+            if not txt:
+                continue
+            icon = STANDARDIZED_CATEGORIES.get(cat_name, {}).get("icon", "📌")
+            cat_esc = html.escape(cat_name)
+            txt_esc = _highlight_key_numbers(html.escape(txt))
+            other_items.append(
+                f'<li><button type="button" class="ai-other-cat-btn" onclick="jumpToCategory(\'{cat_esc}\')" '
+                f'title="Mở kho tin mục này">{icon} {cat_esc}:</button> {txt_esc}</li>'
+            )
+        if other_items:
+            other_sectors_html = f"""
+            <div class="ai-block ai-other-sectors-box">
+                <h3 class="ai-subtitle">📌 Điểm tin các lĩnh vực đáng chú ý khác</h3>
+                <ul class="ai-other-sectors-list">
+                    {''.join(other_items)}
+                </ul>
+            </div>
+            """
 
     # Top tin quan trọng nhất 24h (chỉ hiển thị ở chế độ nhẹ khi chưa có 3 thẻ Phân tích Chuyên sâu)
     top_stories_html = ""
@@ -340,7 +431,7 @@ def _build_ai_summary_html(ai_analysis):
         """
 
     card_heading = (
-        "BẢN TIN PHÂN TÍCH CHUYÊN SÂU AI"
+        "BẢN TIN NHẬN ĐỊNH TỔNG HỢP AI"
         if focus_deep_dives
         else "TÓM TẮT &amp; ĐIỂM NHẤN AI"
     )
@@ -365,156 +456,184 @@ def _build_ai_summary_html(ai_analysis):
                 {exec_box_html}
                 {opp_risk_html}
                 {focus_html}
+                {other_sectors_html}
                 {takeaways_html}
                 {top_stories_html}
+                <div class="ai-disclaimer">
+                    ℹ️ Nhận định do AI tổng hợp tự động từ tin 24h, có thể có sai sót — vui lòng bấm link bài nguồn để kiểm chứng.
+                </div>
             </div>
         </section>
     """
 
 
-def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, generated_time=None, default_font="times", ai_analysis=None):
+def generate_html_dashboard(
+    articles,
+    cafef_count=None,
+    baodautu_count=None,
+    generated_time=None,
+    default_font="times",
+    ai_analysis=None,
+    crawl_meta=None,
+):
     """
-    Sinh mã HTML hoàn chỉnh cho Dashboard tài chính tổng hợp.
+    Sinh mã HTML hoàn chỉnh cho Dashboard tài chính tổng hợp (bố cục gọn 2 phần):
+    - Phần 1: 4 thẻ KPI + 1 khối Bản tin Nhận định Tổng hợp duy nhất.
+    - Phần 2: Kho tin gốc 24h (1 danh sách phẳng duy nhất, thu gọn mặc định khi AI chạy thành công).
     100% self-contained, không phụ thuộc internet/CDN, tối ưu mọi thiết bị.
     """
     now = generated_time or datetime.now(VN_TZ)
     total_articles = len(articles)
-    
+    meta = crawl_meta if isinstance(crawl_meta, dict) else {}
+
     if cafef_count is None:
         cafef_count = sum(1 for a in articles if a.get('source') == 'CafeF')
     if baodautu_count is None:
         baodautu_count = sum(1 for a in articles if a.get('source') == 'Báo Đầu Tư')
-        
+
     date_iso = now.strftime('%Y-%m-%d')
     date_display = now.strftime('%d/%m/%Y')
     datetime_display = now.strftime('%H:%M:%S • %d/%m/%Y')
 
-    # Nhóm bài viết theo 7 trụ cột
-    grouped = {cat: [] for cat in STANDARDIZED_CATEGORIES}
-    for a in articles:
-        cat = a.get('std_category') or "Kinh tế Vĩ mô, Đầu tư & Chính sách"
-        grouped.setdefault(cat, []).append(a)
+    # Ánh xạ điểm quan trọng AI (0-10) theo URL nếu đã có chấm điểm từ 3 mảng trọng tâm
+    score_by_url = {}
+    if isinstance(ai_analysis, dict):
+        for fd in ai_analysis.get("focus_deep_dives") or []:
+            for fa in fd.get("featured_articles") or []:
+                u = (fa.get("url") or "").strip()
+                sc = fa.get("score")
+                if u and isinstance(sc, (int, float)):
+                    score_by_url[u] = max(score_by_url.get(u, -1), int(round(sc)))
+    has_ai_scores = bool(score_by_url)
 
-    # Đếm số tin nổi bật (tối đa 10 tin/mục)
-    total_featured = 0
+    # Thống kê số lượng theo chuyên mục
+    grouped_counts = {cat: 0 for cat in STANDARDIZED_CATEGORIES}
+    for a in articles:
+        cat = a.get('std_category') or "Khác"
+        grouped_counts[cat] = grouped_counts.get(cat, 0) + 1
+
     cat_stats = []
-    for cat, items in grouped.items():
-        c_count = sum(1 for x in items if x.get('source') == 'CafeF')
-        b_count = sum(1 for x in items if x.get('source') == 'Báo Đầu Tư')
-        valid_items = [i for i in items if i.get('summary') and len(i.get('summary', '')) > 20]
-        if not valid_items:
-            valid_items = items
-        limit = min(10, len(valid_items))
-        total_featured += limit
+    for cat, cnt in grouped_counts.items():
         cat_stats.append({
             'name': cat,
             'icon': STANDARDIZED_CATEGORIES.get(cat, {}).get('icon', '📌'),
-            'total': len(items),
-            'cafef': c_count,
-            'baodautu': b_count,
-            'featured_limit': limit
+            'total': cnt,
         })
 
-    # Lĩnh vực sôi động nhất
-    top_cat = max(cat_stats, key=lambda x: x['total']) if cat_stats else None
+    non_other_total = sum(s['total'] for s in cat_stats if s['name'] != 'Khác')
+    core_cats = [s for s in cat_stats if s['name'] != 'Khác']
+    top_cat = max(core_cats, key=lambda x: x['total']) if core_cats else None
     top_cat_name = top_cat['name'] if top_cat and top_cat['total'] > 0 else "N/A"
     top_cat_count = top_cat['total'] if top_cat else 0
 
-    # Khối Tóm tắt & Điểm nhấn AI (nếu có)
-    ai_summary_html = _build_ai_summary_html(ai_analysis)
-    ai_sector_insights = (ai_analysis or {}).get('sector_insights') or {}
+    # Khối Bản tin Nhận định Tổng hợp AI (gắn sẵn mã bài cho chip Chủ đề nóng)
+    ai_summary_html = _build_ai_summary_html(ai_analysis, articles=articles)
+    raw_news_default_open = not bool(ai_summary_html)
 
-    # Xây dựng các thanh biểu đồ SVG phân bố
-    chart_bars_html = ""
-    max_cat_count = max([s['total'] for s in cat_stats] + [1])
-    for s in cat_stats:
-        if s['total'] == 0:
-            continue
-        c_pct = (s['cafef'] / s['total']) * 100 if s['total'] > 0 else 0
-        b_pct = (s['baodautu'] / s['total']) * 100 if s['total'] > 0 else 0
-        bar_width_pct = max(8.0, (s['total'] / max_cat_count) * 100)
+    # Banner cảnh báo độ phủ 24h & trạng thái AI lỗi (A3)
+    status_banners = []
+    if meta.get("is_incomplete_24h"):
+        oldest_str = html.escape(str(meta.get("oldest_pub_date") or "không rõ"))
+        cov_h = meta.get("coverage_hours")
+        cov_note = f" (bài cũ nhất lúc {oldest_str}, mới phủ khoảng {cov_h} giờ)" if cov_h is not None else ""
+        status_banners.append(
+            f'<div class="status-banner banner-warn" role="status">'
+            f'⚠️ <strong>Dữ liệu chưa đủ 24 giờ</strong>{cov_note}. Có thể nguồn báo đang cập nhật chậm hoặc gặp gián đoạn mạng.'
+            f'</div>'
+        )
+    if meta.get("ai_failed"):
+        status_banners.append(
+            '<div class="status-banner banner-error" role="status">'
+            '⚠️ <strong>Hôm nay AI không chạy được</strong> — đang mở sẵn danh sách tin gốc mới nhất từ CafeF &amp; Báo Đầu Tư.'
+            '</div>'
+        )
+    status_banners_html = "\n        ".join(status_banners)
 
-        chart_bars_html += f"""
-        <div class="chart-row">
-            <div class="chart-label">
-                <span class="chart-icon">{s['icon']}</span>
-                <span class="chart-title" title="{html.escape(s['name'])}">{html.escape(s['name'])}</span>
-            </div>
-            <div class="chart-bar-container">
-                <div class="chart-bar-outer" style="width: {bar_width_pct:.1f}%;">
-                    <div class="chart-bar-segment cafef" style="width: {c_pct:.1f}%;" title="CafeF: {s['cafef']} bài ({c_pct:.1f}%)"></div>
-                    <div class="chart-bar-segment baodautu" style="width: {b_pct:.1f}%;" title="Báo Đầu Tư: {s['baodautu']} bài ({b_pct:.1f}%)"></div>
+    # Thẻ KPI thứ 4: Tâm lý thị trường (nếu có AI) hoặc Lĩnh vực sôi động nhất
+    ms = (ai_analysis or {}).get("market_sentiment") if isinstance(ai_analysis, dict) else None
+    if isinstance(ms, dict) and ms.get("label"):
+        s_label = str(ms.get("label")).strip()
+        _, s_icon = _sentiment_badge_meta(s_label)
+        kpi4_html = f"""
+            <div class="metric-card">
+                <div class="metric-header">
+                    <span class="metric-label">Tâm lý thị trường 24h</span>
+                    <span class="metric-icon">{s_icon}</span>
                 </div>
-                <div class="chart-values">
-                    <span class="val-total"><strong>{s['total']}</strong> bài</span>
-                    <span class="val-split">(<span class="text-cafef">{s['cafef']}</span> / <span class="text-baodautu">{s['baodautu']}</span>)</span>
-                </div>
+                <div class="metric-value" style="font-size: 24px; margin-top: 2px;">{html.escape(s_label)}</div>
+                <div class="metric-footer">Tổng hợp từ dữ liệu kinh tế 24h</div>
             </div>
-        </div>
+        """
+    else:
+        kpi4_html = f"""
+            <div class="metric-card">
+                <div class="metric-header">
+                    <span class="metric-label">Lĩnh vực sôi động nhất</span>
+                    <span class="metric-icon">🏆</span>
+                </div>
+                <div class="metric-value" style="font-size: 22px; margin-top: 4px;">{top_cat_count} <span style="font-size:14px; font-weight:normal;">bài</span></div>
+                <div class="metric-footer" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">{html.escape(top_cat_name)}</div>
+            </div>
         """
 
-    # Xây dựng HTML từng phân mục và bài viết
-    sections_html = ""
-    for cat, items in grouped.items():
-        if not items:
-            continue
-        info = STANDARDIZED_CATEGORIES.get(cat, {"icon": "📌", "overview": ""})
-        icon = info.get("icon", "📌")
-        ai_cat_insight = ai_sector_insights.get(cat, "").strip()
-        overview = ai_cat_insight if ai_cat_insight else info.get("overview", "")
-        overview_label = "✨ Nhận định AI:" if ai_cat_insight else "💡 Tóm lược xu hướng:"
+    # Sắp xếp bài viết cho Kho tin gốc phẳng: ưu tiên bài có điểm AI cao, sau đó mới nhất trước
+    indexed_articles = list(enumerate(articles))
+    if has_ai_scores:
+        indexed_articles.sort(
+            key=lambda pair: (score_by_url.get((pair[1].get('url') or '').strip(), -1), -pair[0]),
+            reverse=True,
+        )
 
-        c_count = sum(1 for x in items if x.get('source') == 'CafeF')
-        b_count = sum(1 for x in items if x.get('source') == 'Báo Đầu Tư')
+    flat_cards_html = ""
+    for idx, item in indexed_articles:
+        cat = item.get('std_category') or "Khác"
+        is_other = (cat == "Khác")
+        icon = STANDARDIZED_CATEGORIES.get(cat, {}).get("icon", "📌")
+        src = item.get('source', 'Tin tức')
+        src_class = "cafef" if src == "CafeF" else "baodautu"
+        src_badge_text = "CafeF" if src == "CafeF" else "Báo Đầu Tư"
+        item_url = (item.get('url') or '#').strip()
+        ai_score = score_by_url.get(item_url)
 
-        # Xác định 5-10 tin tiêu biểu
-        valid_items = [i for i in items if i.get('summary') and len(i.get('summary', '')) > 20]
-        if not valid_items:
-            valid_items = items
-        featured_limit = min(10, len(valid_items))
-        featured_ids = {id(i) for i in valid_items[:featured_limit]}
+        pub_date_val = item.get('pub_date')
+        pub_date_str = ""
+        pub_date_iso = ""
+        if pub_date_val:
+            if isinstance(pub_date_val, datetime):
+                pub_date_str = pub_date_val.strftime('%H:%M • %d/%m')
+                pub_date_iso = pub_date_val.isoformat()
+            elif isinstance(pub_date_val, str):
+                try:
+                    dt = datetime.fromisoformat(pub_date_val.replace('Z', '+00:00'))
+                    pub_date_str = dt.astimezone(VN_TZ).strftime('%H:%M • %d/%m')
+                    pub_date_iso = pub_date_val
+                except Exception:
+                    pub_date_str = pub_date_val[:16]
+                    pub_date_iso = pub_date_val
 
-        cards_html = ""
-        for idx, item in enumerate(items, 1):
-            is_feat = id(item) in featured_ids
-            src = item.get('source', 'Tin tức')
-            src_class = "cafef" if src == "CafeF" else "baodautu"
-            src_badge_text = "CafeF" if src == "CafeF" else "Báo Đầu Tư"
+        title_clean = html.escape(item.get('title', ''))
+        summary_clean = html.escape(item.get('summary', ''))
+        url_clean = html.escape(item_url)
+        cat_clean = html.escape(cat)
 
-            pub_date_val = item.get('pub_date')
-            pub_date_str = ""
-            pub_date_iso = ""
-            if pub_date_val:
-                if isinstance(pub_date_val, datetime):
-                    pub_date_str = pub_date_val.strftime('%H:%M • %d/%m')
-                    pub_date_iso = pub_date_val.isoformat()
-                elif isinstance(pub_date_val, str):
-                    try:
-                        dt = datetime.fromisoformat(pub_date_val.replace('Z', '+00:00'))
-                        pub_date_str = dt.astimezone(VN_TZ).strftime('%H:%M • %d/%m')
-                        pub_date_iso = pub_date_val
-                    except Exception:
-                        pub_date_str = pub_date_val[:16]
-                        pub_date_iso = pub_date_val
+        score_badge = ""
+        if ai_score is not None:
+            sc_cls = "score-high" if ai_score >= 8 else "score-mid"
+            score_badge = f'<span class="ai-score-badge {sc_cls}" title="Điểm quan trọng AI (0-10)">⭐ {ai_score}/10</span>'
 
-            title_clean = html.escape(item.get('title', ''))
-            summary_clean = html.escape(item.get('summary', ''))
-            url_clean = html.escape(item.get('url', '#'))
-            cat_clean = html.escape(cat)
-
-            featured_badge = '<span class="badge-featured" title="Tin tiêu biểu được chọn lọc">⭐ Tiêu biểu</span>' if is_feat else ''
-
-            cards_html += f"""
-            <article class="news-card {'is-featured' if is_feat else 'is-regular'}" 
-                     data-source="{src}" 
-                     data-category="{cat_clean}" 
-                     data-featured="{'true' if is_feat else 'false'}"
+        flat_cards_html += f"""
+            <article class="news-card {'is-featured' if ai_score is not None else 'is-regular'}"
+                     data-article-id="{idx}"
+                     data-source="{src}"
+                     data-category="{cat_clean}"
+                     data-is-other="{'true' if is_other else 'false'}"
+                     data-score="{ai_score if ai_score is not None else -1}"
                      data-title="{title_clean.lower()}"
                      data-summary="{summary_clean.lower()}">
                 <div class="card-header">
                     <div class="card-badges">
                         <span class="badge-source {src_class}">{src_badge_text}</span>
-                        {featured_badge}
+                        {score_badge}
                     </div>
                     {f'<span class="badge-time" title="{pub_date_iso}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg> {pub_date_str}</span>' if pub_date_str else ''}
                 </div>
@@ -532,53 +651,19 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
                     </button>
                 </div>
             </article>
-            """
-
-        cat_id = f"sec-{abs(hash(cat)) % 100000}"
-        remaining_count = max(0, len(items) - featured_limit)
-
-        sections_html += f"""
-        <section class="category-section" id="{cat_id}" data-category="{html.escape(cat)}">
-            <div class="section-header">
-                <div class="section-title-wrap">
-                    <span class="section-icon">{icon}</span>
-                    <h2 class="section-title">{html.escape(cat)}</h2>
-                    <span class="section-count-badge" title="Tổng số tin trong mục">{len(items)} bài</span>
-                </div>
-                <div class="section-sources-pill">
-                    <span class="pill-cafef">CafeF: <strong>{c_count}</strong></span>
-                    <span class="pill-divider">|</span>
-                    <span class="pill-bdt">Báo Đầu Tư: <strong>{b_count}</strong></span>
-                </div>
-            </div>
-
-            {f'<div class="section-overview"><strong>{overview_label}</strong> <em>{html.escape(overview)}</em></div>' if overview else ''}
-
-            <div class="news-grid">
-                {cards_html}
-            </div>
-
-            {f'''
-            <div class="section-expand-bar" data-for-cat="{html.escape(cat)}">
-                <button class="btn-expand-section" onclick="showAllInCategory('{html.escape(cat)}', this)">
-                    📂 Xem thêm {remaining_count} bài viết khác trong mục này &darr;
-                </button>
-            </div>
-            ''' if remaining_count > 0 else ''}
-        </section>
         """
 
-    # Category pills for filter toolbar
+    # Category pills trong Kho tin gốc (ẩn "Khác" khỏi chế độ Tất cả, nhưng vẫn có nút riêng để xem)
     cat_filter_pills = f"""
-    <button class="filter-pill active" data-cat="all">
-        Tất cả <span class="pill-cnt">{total_articles}</span>
+    <button type="button" class="filter-pill active" data-cat="all">
+        Tất cả kinh tế <span class="pill-cnt">{non_other_total if non_other_total > 0 else total_articles}</span>
     </button>
     """
     for s in cat_stats:
         if s['total'] == 0:
             continue
         cat_filter_pills += f"""
-        <button class="filter-pill" data-cat="{html.escape(s['name'])}">
+        <button type="button" class="filter-pill" data-cat="{html.escape(s['name'])}">
             {s['icon']} {html.escape(s['name'])} <span class="pill-cnt">{s['total']}</span>
         </button>
         """
@@ -2268,29 +2353,203 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             color: #7dd3fc;
         }}
 
+        /* STATUS BANNERS (A3: Dữ liệu chưa đủ 24h / AI lỗi) */
+        .status-banner {{
+            border-radius: var(--radius-md);
+            padding: 11px 16px;
+            margin-bottom: 16px;
+            font-size: 14px;
+            line-height: 1.5;
+        }}
+
+        .status-banner.banner-warn {{
+            background-color: var(--gold-bg);
+            color: var(--gold-text);
+            border: 1px solid var(--gold-accent);
+        }}
+
+        .status-banner.banner-error {{
+            background-color: var(--baodautu-bg);
+            color: var(--baodautu-text);
+            border: 1px solid var(--baodautu-red);
+        }}
+
+        /* COMPACT OTHER SECTORS DIGEST & AI DISCLAIMER */
+        .ai-focus-section-head {{
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            margin-bottom: 10px;
+            flex-wrap: wrap;
+        }}
+
+        .ai-focus-mobile-toggle {{
+            display: none;
+            background-color: var(--bg-surface-elevated);
+            color: var(--text-primary);
+            border: 1px solid var(--border-strong);
+            border-radius: var(--radius-full);
+            padding: 5px 12px;
+            font-size: 12.5px;
+            font-weight: 600;
+            cursor: pointer;
+        }}
+
+        .ai-other-sectors-box {{
+            background-color: var(--bg-surface);
+            border: 1px solid var(--border-subtle);
+            border-radius: var(--radius-sm);
+            padding: 12px 15px;
+        }}
+
+        .ai-other-sectors-list {{
+            margin: 0;
+            padding-left: 18px;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            font-size: 13.5px;
+            color: var(--text-secondary);
+            line-height: 1.5;
+        }}
+
+        .ai-other-cat-btn {{
+            background: none;
+            border: none;
+            padding: 0;
+            font-family: inherit;
+            font-size: inherit;
+            font-weight: 700;
+            color: var(--brand-primary);
+            cursor: pointer;
+        }}
+
+        .ai-other-cat-btn:hover {{
+            text-decoration: underline;
+        }}
+
+        .ai-disclaimer {{
+            margin-top: 14px;
+            padding-top: 10px;
+            border-top: 1px dashed var(--border-subtle);
+            font-size: 12.5px;
+            color: var(--text-muted);
+        }}
+
+        .topic-cnt {{
+            font-size: 10.5px;
+            opacity: 0.85;
+            margin-left: 2px;
+        }}
+
+        /* PART 2: COLLAPSIBLE RAW NEWS ARCHIVE BAR */
+        .raw-news-section {{
+            margin-top: 8px;
+        }}
+
+        .raw-news-bar {{
+            background-color: var(--bg-surface);
+            border: 1px solid var(--border-subtle);
+            border-radius: var(--radius-md);
+            padding: 12px 16px;
+            box-shadow: var(--shadow-sm);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            flex-wrap: wrap;
+        }}
+
+        .raw-news-toggle-btn {{
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 8px 16px;
+            border-radius: var(--radius-full);
+            border: 1px solid var(--brand-primary);
+            background-color: var(--brand-primary);
+            color: var(--brand-on-primary);
+            font-family: inherit;
+            font-size: 13.5px;
+            font-weight: 700;
+            cursor: pointer;
+            white-space: nowrap;
+            transition: opacity var(--transition-fast);
+        }}
+
+        .raw-news-toggle-btn:hover {{
+            opacity: 0.92;
+        }}
+
+        .raw-news-drawer {{
+            margin-top: 14px;
+        }}
+
+        .raw-filters-panel {{
+            background-color: var(--bg-surface);
+            border: 1px solid var(--border-subtle);
+            border-radius: var(--radius-md);
+            padding: 12px 14px;
+            margin-bottom: 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }}
+
+        .raw-filters-top {{
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            flex-wrap: wrap;
+        }}
+
+        .active-topic-pill {{
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            background-color: var(--brand-primary-light);
+            color: var(--brand-primary);
+            border-radius: var(--radius-full);
+            padding: 3px 10px;
+            font-size: 12.5px;
+            font-weight: 700;
+        }}
+
+        [data-theme="dark"] .active-topic-pill {{
+            background-color: rgba(56, 189, 248, 0.2);
+            color: #7dd3fc;
+        }}
+
+        .active-topic-clear {{
+            background: none;
+            border: none;
+            color: inherit;
+            font-weight: 800;
+            cursor: pointer;
+            padding: 0 2px;
+        }}
+
         @media print {{
-            .ai-collapse-btn, .ai-topics-row, .history-nav, .archive-banner {{
+            .ai-collapse-btn, .ai-topics-row, .history-nav, .archive-banner, .ai-focus-mobile-toggle, .raw-news-bar, .raw-filters-panel {{
                 display: none !important;
             }}
-            .ai-card-body.collapsed {{
+            .ai-card-body.collapsed, .ai-focus-grid.mobile-collapsed {{
                 display: block !important;
             }}
         }}
 
-        @media (max-height: 760px) {{
-            .toolbar-sticky {{
-                position: static;
-            }}
-        }}
-
         @media (max-width: 768px) {{
-            .toolbar-sticky {{
-                position: static;
-                padding: 10px 12px;
-                gap: 8px;
-            }}
             .history-select {{
                 max-width: 190px;
+            }}
+            .ai-focus-mobile-toggle {{
+                display: inline-flex;
+                align-items: center;
+            }}
+            .ai-focus-grid.mobile-collapsed {{
+                display: none;
             }}
         }}
 
@@ -2306,6 +2565,10 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             }}
             .news-grid, .ai-stories-grid, .ai-sectors-grid, .ai-focus-grid, .ai-opp-risk-grid {{
                 grid-template-columns: 1fr;
+            }}
+            .raw-news-toggle-btn {{
+                width: 100%;
+                justify-content: center;
             }}
         }}
     </style>
@@ -2369,7 +2632,9 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             <a class="archive-latest-link" id="archiveLatestLink" href="../index.html">↩ Về bản tin mới nhất</a>
         </div>
 
-        <!-- KPI METRICS -->
+        {status_banners_html}
+
+        <!-- KPI METRICS (4 THẺ GỌN) -->
         <section class="metrics-grid">
             <div class="metric-card">
                 <div class="metric-header">
@@ -2377,7 +2642,7 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
                     <span class="metric-icon">📑</span>
                 </div>
                 <div class="metric-value">{total_articles}</div>
-                <div class="metric-footer">Hợp nhất từ 2 tờ báo tài chính</div>
+                <div class="metric-footer">Hợp nhất từ CafeF &amp; Báo Đầu Tư</div>
             </div>
             <div class="metric-card">
                 <div class="metric-header">
@@ -2395,90 +2660,62 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
                 <div class="metric-value" style="color: var(--baodautu-red);">{baodautu_count}</div>
                 <div class="metric-footer">{(baodautu_count/total_articles*100) if total_articles else 0:.1f}% tổng số tin tức</div>
             </div>
-            <div class="metric-card">
-                <div class="metric-header">
-                    <span class="metric-label">Lĩnh vực sôi động nhất</span>
-                    <span class="metric-icon">🏆</span>
-                </div>
-                <div class="metric-value" style="font-size: 22px; margin-top: 4px;">{top_cat_count} <span style="font-size:14px; font-weight:normal;">bài</span></div>
-                <div class="metric-footer" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">{top_cat_name}</div>
-            </div>
-            <div class="metric-card">
-                <div class="metric-header">
-                    <span class="metric-label">Tin tuyển chọn nổi bật</span>
-                    <span class="metric-icon">⭐</span>
-                </div>
-                <div class="metric-value" style="color: var(--gold-accent);">{total_featured}</div>
-                <div class="metric-footer">5–10 bài tiêu biểu mỗi mục</div>
-            </div>
+            {kpi4_html}
         </section>
 
+        <!-- PHẦN 1: BẢN TIN NHẬN ĐỊNH TỔNG HỢP (1 KHỐI DUY NHẤT) -->
         {ai_summary_html}
 
-        <!-- ANALYTICS CHART -->
-        <section class="analytics-card">
-            <div class="analytics-header">
-                <div class="analytics-title">
-                    <span>📊 Phân bổ tin bài theo 7 Trụ cột Kinh tế</span>
-                </div>
-                <div class="chart-legend">
-                    <div class="legend-item">
-                        <span class="legend-dot cafef"></span>
-                        <span>CafeF ({cafef_count})</span>
-                    </div>
-                    <div class="legend-item">
-                        <span class="legend-dot baodautu"></span>
-                        <span>Báo Đầu Tư ({baodautu_count})</span>
-                    </div>
-                </div>
-            </div>
-            <div class="chart-rows-container">
-                {chart_bars_html}
-            </div>
-        </section>
-
-        <!-- STICKY FILTER TOOLBAR -->
-        <div class="toolbar-sticky">
-            <div class="toolbar-main">
+        <!-- PHẦN 2: KHO TIN GỐC 24H (1 DANH SÁCH PHẲNG DUY NHẤT, THU GỌN MẶC ĐỊNH) -->
+        <main id="mainContent" class="raw-news-section">
+            <div class="raw-news-bar">
                 <div class="search-box-wrap">
                     <svg class="search-icon" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-                    <input type="text" id="searchInput" class="search-input" aria-label="Tìm kiếm bài viết theo tiêu đề, tóm tắt hoặc từ khóa" placeholder="Tìm kiếm nhanh tiêu đề, tóm tắt, từ khóa (ví dụ: lãi suất, fdi, ngân hàng...)" oninput="handleSearch(this.value)">
+                    <input type="text" id="searchInput" class="search-input" aria-label="Tìm kiếm trong kho tin gốc 24h" placeholder="Tìm nhanh trong {total_articles} bài gốc (lãi suất, fdi, cao tốc, mã cổ phiếu...)" oninput="handleSearch(this.value)">
                     <button type="button" class="search-clear-btn" id="searchClearBtn" aria-label="Xóa từ khóa tìm kiếm" onclick="clearSearch()" title="Xóa tìm kiếm">✕</button>
                 </div>
-
-                <div class="filter-group-source" role="group" aria-label="Lọc theo nguồn báo">
-                    <button type="button" class="source-btn active" data-source="all" onclick="setSourceFilter('all', this)">Tất cả</button>
-                    <button type="button" class="source-btn cafef-btn" data-source="CafeF" onclick="setSourceFilter('CafeF', this)">🔵 CafeF</button>
-                    <button type="button" class="source-btn bdt-btn" data-source="Báo Đầu Tư" onclick="setSourceFilter('Báo Đầu Tư', this)">🔴 Báo Đầu Tư</button>
-                </div>
-
-                <div class="filter-group-view">
-                    <button type="button" class="view-btn active" id="btnFeaturedOnly" onclick="toggleFeaturedOnly(this)" title="Chuyển chế độ xem Tiêu biểu (5-10 tin/mục) hoặc Toàn bộ">
-                        ⭐ Tin tiêu biểu
-                    </button>
-                    <button type="button" class="view-btn" id="btnViewMode" onclick="toggleViewLayout(this)" title="Chuyển dạng Thẻ / Danh sách">
-                        🗂️ Thẻ
-                    </button>
-                </div>
+                <button type="button" class="raw-news-toggle-btn" id="rawNewsToggleBtn" aria-expanded="{'true' if raw_news_default_open else 'false'}" onclick="toggleRawNewsDrawer()">
+                    {'▲ Thu gọn kho tin gốc' if raw_news_default_open else f'📂 Mở kho tin gốc ({total_articles} bài)'}
+                </button>
             </div>
 
-            <!-- CATEGORY PILLS -->
-            <nav class="category-pills-bar" aria-label="Lọc theo chuyên mục">
-                {cat_filter_pills}
-            </nav>
+            <div class="raw-news-drawer" id="rawNewsDrawer" style="display: {'block' if raw_news_default_open else 'none'};">
+                <div class="raw-filters-panel">
+                    <div class="raw-filters-top">
+                        <div class="filter-group-source" role="group" aria-label="Lọc theo nguồn báo">
+                            <button type="button" class="source-btn active" data-source="all" onclick="setSourceFilter('all', this)">Tất cả</button>
+                            <button type="button" class="source-btn cafef-btn" data-source="CafeF" onclick="setSourceFilter('CafeF', this)">🔵 CafeF</button>
+                            <button type="button" class="source-btn bdt-btn" data-source="Báo Đầu Tư" onclick="setSourceFilter('Báo Đầu Tư', this)">🔴 Báo Đầu Tư</button>
+                        </div>
 
-            <div class="filter-status-info">
-                <span id="filterStats">Đang hiển thị tin tiêu biểu <strong>{total_featured}</strong> / {total_articles} bài viết</span>
-                <span id="activeFilterTags"></span>
-            </div>
-        </div>
+                        <div class="filter-group-view">
+                            <span class="active-topic-pill" id="activeTopicBadge" style="display: none;">
+                                <span id="activeTopicLabel"></span>
+                                <button type="button" class="active-topic-clear" aria-label="Bỏ lọc chủ đề nóng" onclick="clearTopicFilter()">✕</button>
+                            </span>
+                            <button type="button" class="view-btn" id="btnViewMode" onclick="toggleViewLayout(this)" title="Chuyển dạng Thẻ / Danh sách">
+                                🗂️ Thẻ
+                            </button>
+                        </div>
+                    </div>
 
-        <!-- MAIN NEWS CONTENT (7 CATEGORY SECTIONS) -->
-        <main id="mainContent">
-            {sections_html}
-            <div id="emptyState" style="display: none; text-align: center; padding: 48px 20px; color: var(--text-muted);">
-                <p style="font-size: 16px; font-weight: 600; margin-bottom: 12px;">Không tìm thấy bài viết phù hợp với bộ lọc hiện tại.</p>
-                <button type="button" class="view-btn active" onclick="resetAllFilters()">Đặt lại bộ lọc</button>
+                    <nav class="category-pills-bar" aria-label="Lọc theo chuyên mục">
+                        {cat_filter_pills}
+                    </nav>
+
+                    <div class="filter-status-info">
+                        <span id="filterStats">Đang hiển thị <strong>{non_other_total if non_other_total > 0 else total_articles}</strong> / {total_articles} bài viết ({'xếp theo điểm AI' if has_ai_scores else 'mới nhất trước'})</span>
+                    </div>
+                </div>
+
+                <div class="news-grid" id="flatNewsGrid">
+                    {flat_cards_html}
+                </div>
+
+                <div id="emptyState" style="display: none; text-align: center; padding: 48px 20px; color: var(--text-muted);">
+                    <p style="font-size: 16px; font-weight: 600; margin-bottom: 12px;">Không tìm thấy bài viết phù hợp với bộ lọc hiện tại.</p>
+                    <button type="button" class="view-btn active" onclick="resetAllFilters()">Đặt lại bộ lọc</button>
+                </div>
             </div>
         </main>
 
@@ -2516,13 +2753,14 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
 
     <!-- JAVASCRIPT LOGIC -->
     <script>
-        // State: Mặc định hiển thị Tin tiêu biểu (5-10 tin/mục)
         let currentSearch = "";
         let currentSource = "all";
         let currentCategory = "all";
-        let isFeaturedOnly = true;
+        let activeTopicIds = null;
+        let activeTopicName = "";
         let isListView = false;
-        const expandedCategories = new Set();
+        let isRawNewsOpen = {'true' if raw_news_default_open else 'false'};
+        const TOTAL_ARTICLES = {total_articles};
         let searchTimer = null;
         let toastTimer = null;
 
@@ -2589,7 +2827,25 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             }}
         }})();
 
-        // Search Input Handling (Debounce 150ms)
+        // Phần 2: Mở / Thu gọn Kho tin gốc 24h
+        function setRawNewsOpen(open) {{
+            isRawNewsOpen = Boolean(open);
+            const drawer = document.getElementById('rawNewsDrawer');
+            const btn = document.getElementById('rawNewsToggleBtn');
+            if (drawer) drawer.style.display = isRawNewsOpen ? 'block' : 'none';
+            if (btn) {{
+                btn.setAttribute('aria-expanded', isRawNewsOpen ? 'true' : 'false');
+                btn.textContent = isRawNewsOpen
+                    ? '▲ Thu gọn kho tin gốc'
+                    : `📂 Mở kho tin gốc (${{TOTAL_ARTICLES}} bài)`;
+            }}
+        }}
+
+        function toggleRawNewsDrawer() {{
+            setRawNewsOpen(!isRawNewsOpen);
+        }}
+
+        // Search Input Handling (Debounce 150ms, tự bung Kho tin gốc khi gõ)
         function handleSearch(val) {{
             const clearBtn = document.getElementById('searchClearBtn');
             const trimmed = (val || "").trim().toLowerCase();
@@ -2599,6 +2855,12 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             clearTimeout(searchTimer);
             searchTimer = setTimeout(() => {{
                 currentSearch = trimmed;
+                if (currentSearch) {{
+                    activeTopicIds = null;
+                    activeTopicName = "";
+                    syncTopicBadge();
+                    setRawNewsOpen(true);
+                }}
                 applyFilters();
             }}, 150);
         }}
@@ -2624,6 +2886,9 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
         // Category Pills Filter
         document.querySelectorAll('.filter-pill').forEach(pill => {{
             pill.addEventListener('click', () => {{
+                activeTopicIds = null;
+                activeTopicName = "";
+                syncTopicBadge();
                 document.querySelectorAll('.filter-pill').forEach(p => p.classList.remove('active'));
                 pill.classList.add('active');
                 currentCategory = pill.getAttribute('data-cat') || 'all';
@@ -2631,25 +2896,23 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             }});
         }});
 
-        // Toggle Featured Only
-        function toggleFeaturedOnly(btn) {{
-            isFeaturedOnly = !isFeaturedOnly;
-            if (isFeaturedOnly) {{
-                expandedCategories.clear();
-                btn.classList.add('active');
-                btn.textContent = '⭐ Tin tiêu biểu';
+        function syncTopicBadge() {{
+            const badge = document.getElementById('activeTopicBadge');
+            const label = document.getElementById('activeTopicLabel');
+            if (!badge || !label) return;
+            if (activeTopicIds && activeTopicName) {{
+                label.textContent = `🏷️ #${{activeTopicName}}`;
+                badge.style.display = 'inline-flex';
             }} else {{
-                btn.classList.remove('active');
-                btn.textContent = '📋 Toàn bộ tin';
+                badge.style.display = 'none';
             }}
-            applyFilters();
         }}
 
-        // Chỉ mở rộng đúng chuyên mục được bấm
-        function showAllInCategory(catName, btn) {{
-            expandedCategories.add(catName);
+        function clearTopicFilter() {{
+            activeTopicIds = null;
+            activeTopicName = "";
+            syncTopicBadge();
             applyFilters();
-            showToast(`Đã mở rộng toàn bộ tin mục "${{catName}}"`);
         }}
 
         // Đặt lại bộ lọc cho Empty State
@@ -2658,8 +2921,9 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             currentSearch = "";
             currentSource = "all";
             currentCategory = "all";
-            isFeaturedOnly = true;
-            expandedCategories.clear();
+            activeTopicIds = null;
+            activeTopicName = "";
+            syncTopicBadge();
 
             const input = document.getElementById('searchInput');
             if (input) input.value = "";
@@ -2667,11 +2931,6 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             if (clearBtn) clearBtn.classList.remove('active');
             document.querySelectorAll('.source-btn').forEach((b, i) => b.classList.toggle('active', i === 0));
             document.querySelectorAll('.filter-pill').forEach((p, i) => p.classList.toggle('active', i === 0));
-            const featBtn = document.getElementById('btnFeaturedOnly');
-            if (featBtn) {{
-                featBtn.classList.add('active');
-                featBtn.textContent = '⭐ Tin tiêu biểu';
-            }}
             applyFilters();
         }}
 
@@ -2694,71 +2953,55 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             }}
         }}
 
-        // Unified Filter Engine
+        // Unified Filter Engine (Flat Raw News Grid)
         function applyFilters() {{
-            const cards = document.querySelectorAll('.news-card');
-            const sections = document.querySelectorAll('.category-section');
+            const cards = document.querySelectorAll('#flatNewsGrid .news-card');
             let visibleCount = 0;
-            const catVisibleCounts = {{}};
 
             cards.forEach(card => {{
+                const artId = card.getAttribute('data-article-id') || '';
                 const src = card.getAttribute('data-source') || '';
                 const cat = card.getAttribute('data-category') || '';
-                const feat = card.getAttribute('data-featured') === 'true';
+                const isOther = card.getAttribute('data-is-other') === 'true';
                 const title = card.getAttribute('data-title') || '';
                 const summary = card.getAttribute('data-summary') || '';
 
-                // Source match
                 const matchSrc = (currentSource === 'all' || src === currentSource);
-                // Category match
-                const matchCat = (currentCategory === 'all' || cat === currentCategory);
-                // Khi đang tìm kiếm (currentSearch !== ""), tự động tìm trên toàn bộ bài viết;
-                // nếu chuyên mục nằm trong expandedCategories, hiển thị đủ bài của chuyên mục đó
-                const matchFeat = (!isFeaturedOnly || Boolean(currentSearch) || expandedCategories.has(cat) || feat);
-                // Search match
                 const matchSearch = (!currentSearch || title.includes(currentSearch) || summary.includes(currentSearch));
 
-                const isVisible = matchSrc && matchCat && matchFeat && matchSearch;
+                let matchScope = true;
+                if (activeTopicIds) {{
+                    matchScope = activeTopicIds.has(artId);
+                }} else if (currentCategory === 'all') {{
+                    // Ẩn mặc định nhóm "Khác" khi xem Tất cả, nhưng vẫn tìm kiếm được
+                    matchScope = (!isOther || Boolean(currentSearch));
+                }} else {{
+                    matchScope = (cat === currentCategory);
+                }}
 
+                const isVisible = matchSrc && matchSearch && matchScope;
                 if (isVisible) {{
                     card.style.display = '';
                     visibleCount++;
-                    catVisibleCounts[cat] = (catVisibleCounts[cat] || 0) + 1;
                 }} else {{
                     card.style.display = 'none';
                 }}
             }});
 
-            // Ẩn/Hiện phân mục rỗng & thanh xem thêm
-            sections.forEach(sec => {{
-                const cat = sec.getAttribute('data-category');
-                const count = catVisibleCounts[cat] || 0;
-                if (count === 0) {{
-                    sec.style.display = 'none';
-                }} else {{
-                    sec.style.display = '';
-                }}
-                const expandBar = sec.querySelector('.section-expand-bar');
-                if (expandBar) {{
-                    expandBar.style.display = (!isFeaturedOnly || currentSearch || expandedCategories.has(cat)) ? 'none' : '';
-                }}
-            }});
-
-            // Hiển thị Empty State khi visibleCount === 0
             const emptyEl = document.getElementById('emptyState');
             if (emptyEl) {{
                 emptyEl.style.display = visibleCount === 0 ? 'block' : 'none';
             }}
 
-            // Cập nhật text trạng thái
             const statsEl = document.getElementById('filterStats');
-            const total = {total_articles};
-            if (isFeaturedOnly && expandedCategories.size === 0 && !currentSearch && currentSource === 'all' && currentCategory === 'all') {{
-                statsEl.innerHTML = `Đang hiển thị tin tiêu biểu <strong>${{visibleCount}}</strong> / ${{total}} bài viết`;
-            }} else if (visibleCount === total) {{
-                statsEl.innerHTML = `Đang hiển thị toàn bộ <strong>${{total}}</strong> bài viết`;
-            }} else {{
-                statsEl.innerHTML = `Tìm thấy <strong>${{visibleCount}}</strong> / ${{total}} bài viết phù hợp`;
+            if (statsEl) {{
+                if (activeTopicIds && activeTopicName) {{
+                    statsEl.innerHTML = `Chủ đề <strong>#${{activeTopicName}}</strong>: <strong>${{visibleCount}}</strong> bài viết liên quan`;
+                }} else if (!currentSearch && currentSource === 'all' && currentCategory === 'all') {{
+                    statsEl.innerHTML = `Đang hiển thị <strong>${{visibleCount}}</strong> / ${{TOTAL_ARTICLES}} bài viết ({'xếp theo điểm AI' if has_ai_scores else 'mới nhất trước'})`;
+                }} else {{
+                    statsEl.innerHTML = `Tìm thấy <strong>${{visibleCount}}</strong> / ${{TOTAL_ARTICLES}} bài viết phù hợp`;
+                }}
             }}
         }}
 
@@ -2815,7 +3058,7 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             showToast("Đã tải xuống file dữ liệu JSON");
         }}
 
-        // AI Summary Collapse & Jump to Category
+        // AI Summary Collapse, Mobile 3-Focus Toggle, Jump to Category & Topic Chip Filter
         function toggleAiSummary() {{
             const body = document.getElementById('aiSummaryBody');
             const btn = document.getElementById('aiCollapseBtn');
@@ -2824,7 +3067,30 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             btn.textContent = collapsed ? 'Mở rộng ▼' : 'Thu gọn ▲';
         }}
 
+        function toggleAiFocusMobile() {{
+            const grid = document.getElementById('aiFocusGrid');
+            const btn = document.getElementById('aiFocusMobileToggle');
+            if (!grid || !btn) return;
+            const collapsed = grid.classList.toggle('mobile-collapsed');
+            btn.textContent = collapsed ? 'Xem chi tiết 3 mảng ▼' : 'Thu gọn 3 mảng ▲';
+        }}
+
+        function initMobileFocusCollapse() {{
+            if (window.innerWidth <= 768) {{
+                const grid = document.getElementById('aiFocusGrid');
+                const btn = document.getElementById('aiFocusMobileToggle');
+                if (grid && btn) {{
+                    grid.classList.add('mobile-collapsed');
+                    btn.textContent = 'Xem chi tiết 3 mảng ▼';
+                }}
+            }}
+        }}
+
         function jumpToCategory(catName) {{
+            setRawNewsOpen(true);
+            activeTopicIds = null;
+            activeTopicName = "";
+            syncTopicBadge();
             const pills = document.querySelectorAll('.filter-pill');
             let matched = false;
             pills.forEach(p => {{
@@ -2839,18 +3105,37 @@ def generate_html_dashboard(articles, cafef_count=None, baodautu_count=None, gen
             }}
         }}
 
-        function searchHotTopic(topic) {{
-            const input = document.getElementById('searchInput');
-            if (!input) return;
-            input.value = topic;
+        function filterByTopicChip(btn) {{
+            const topic = btn.getAttribute('data-topic') || '';
+            const rawIds = (btn.getAttribute('data-ids') || '').trim();
+            const idList = rawIds ? rawIds.split(',').map(s => s.trim()).filter(Boolean) : [];
+
+            setRawNewsOpen(true);
             clearTimeout(searchTimer);
-            currentSearch = (topic || "").trim().toLowerCase();
+            const input = document.getElementById('searchInput');
+            if (input) input.value = "";
+            currentSearch = "";
             const clearBtn = document.getElementById('searchClearBtn');
-            if (clearBtn) clearBtn.classList.toggle('active', currentSearch.length > 0);
+            if (clearBtn) clearBtn.classList.remove('active');
+            document.querySelectorAll('.filter-pill').forEach((p, i) => p.classList.toggle('active', i === 0));
+            currentCategory = "all";
+
+            if (idList.length > 0) {{
+                activeTopicIds = new Set(idList);
+                activeTopicName = topic;
+                syncTopicBadge();
+            }} else {{
+                activeTopicIds = null;
+                activeTopicName = "";
+                syncTopicBadge();
+                currentSearch = topic.toLowerCase();
+                if (input) input.value = topic;
+                if (clearBtn) clearBtn.classList.toggle('active', currentSearch.length > 0);
+            }}
             applyFilters();
             const mainEl = document.getElementById('mainContent');
             if (mainEl) mainEl.scrollIntoView({{ behavior: 'smooth', block: 'start' }});
-            showToast(`Đang lọc bài viết về "${{topic}}"`);
+            showToast(`Đang hiển thị bài viết chủ đề "#${{topic}}"`);
         }}
 
         // Daily Archive / History Navigator
@@ -3116,6 +3401,7 @@ def export_combined_dashboard_html(
     ai_analysis=None,
     generated_time=None,
     retention_days=None,
+    crawl_meta=None,
 ):
     """
     Xuất đồng thời:
@@ -3147,6 +3433,7 @@ def export_combined_dashboard_html(
         baodautu_count,
         generated_time=now,
         ai_analysis=ai_analysis,
+        crawl_meta=crawl_meta,
     )
 
     for target in (dashboard_path, latest_path, index_path, archive_day_path):

@@ -96,30 +96,108 @@ STANDARDIZED_CATEGORIES = {
         "icon": "🛍️",
         "keywords": ["thị trường", "tiêu dùng", "hàng hóa", "giá cả", "ô tô", "xe máy", "bán lẻ"],
         "overview": "Diễn biến giá cả các mặt hàng thiết yếu, xu hướng tiêu dùng thông minh và thị trường bán lẻ, phương tiện giao thông trong nước."
+    },
+    "Khác": {
+        "icon": "🗂️",
+        "keywords": [],
+        "overview": "Các tin tức xã hội, pháp luật, đời sống hoặc ngoài 7 nhóm kinh tế - tài chính chính."
     }
 }
 
-def map_to_standard_category(cat_name, title=""):
-    """Phân loại thông minh bài viết từ CafeF hoặc Báo Đầu Tư vào 1 trong 7 nhóm trụ cột"""
-    text_to_check = f"{cat_name} {title}".lower()
-    
-    # Ưu tiên theo thứ tự từ khóa đặc thù
-    if any(k in text_to_check for k in ["chứng khoán", "cổ phiếu", "vn-index", "ngân hàng", "lãi suất", "tín dụng", "bảo hiểm", "đầu tư tài chính"]):
-        return "Thị trường Chứng khoán & Tài chính - Ngân hàng"
-    if any(k in text_to_check for k in ["bất động sản", "địa ốc", "nhà ở", "đất đai", "quy hoạch đô thị", "chung cư"]):
-        return "Bất động sản & Hạ tầng đô thị"
-    if any(k in text_to_check for k in ["kinh tế số", "trí tuệ nhân tạo", "bán dẫn", "an ninh mạng", "công nghệ", "số hóa"]):
-        return "Kinh tế số & Đổi mới sáng tạo"
-    if any(k in text_to_check for k in ["quốc tế", "toàn cầu", "thế giới", "địa chính trị"]):
-        return "Kinh tế & Tài chính Quốc tế"
-    if any(k in text_to_check for k in ["doanh nghiệp", "doanh nhân", "kinh doanh", "sản xuất", "hagl", "vinfast", "tập đoàn"]):
-        return "Doanh nghiệp & Doanh nhân"
-    if any(k in text_to_check for k in ["vĩ mô", "đầu tư công", "fdi", "cao tốc", "chính sách", "quốc hội", "thời sự đầu tư", "toàn cảnh đầu tư"]):
-        return "Kinh tế Vĩ mô, Đầu tư & Chính sách"
-    if any(k in text_to_check for k in ["thị trường", "tiêu dùng", "ô tô", "xe máy", "giá cả"]):
-        return "Thị trường Hàng hóa & Tiêu dùng"
+# Các cụm từ gây nhiễu cần loại bỏ trước khi đối chiếu từ khóa chuyên ngành
+CATEGORY_EXCLUSION_PHRASES = (
+    "mũ bảo hiểm",
+    "nón bảo hiểm",
+    "bảo hiểm xe máy",
+    "tai nạn giao thông",
+    "an toàn giao thông",
+)
 
-    return "Kinh tế Vĩ mô, Đầu tư & Chính sách"
+# Bản đồ ưu tiên chuyên mục gốc của CafeF & Báo Đầu Tư
+SOURCE_CATEGORY_MAP = (
+    (("tài chính quốc tế", "kinh tế quốc tế", "kinh tế thế giới", "quốc tế", "thế giới"), "Kinh tế & Tài chính Quốc tế"),
+    (("chứng khoán", "tài chính - ngân hàng", "tài chính ngân hàng", "ngân hàng - bảo hiểm", "ngân hàng", "đầu tư tài chính"), "Thị trường Chứng khoán & Tài chính - Ngân hàng"),
+    (("bất động sản", "thị trường địa ốc", "địa ốc", "nhà ở"), "Bất động sản & Hạ tầng đô thị"),
+    (("kinh tế số", "khoa học và công nghệ", "công nghệ", "chuyển đổi số"), "Kinh tế số & Đổi mới sáng tạo"),
+    (("doanh nghiệp", "doanh nhân", "kinh doanh", "sức khỏe doanh nghiệp"), "Doanh nghiệp & Doanh nhân"),
+    (("kinh tế vĩ mô", "vĩ mô - đầu tư", "vĩ mô", "thời sự đầu tư", "toàn cảnh đầu tư", "đầu tư công", "phát triển bền vững"), "Kinh tế Vĩ mô, Đầu tư & Chính sách"),
+    (("thị trường", "tiêu dùng", "hàng hóa", "ô tô", "xe máy"), "Thị trường Hàng hóa & Tiêu dùng"),
+)
+
+# Từ khóa nguyên cụm (khớp ranh giới từ Unicode, tránh dính chuỗi con)
+TITLE_PHRASE_RULES = (
+    (
+        "Thị trường Chứng khoán & Tài chính - Ngân hàng",
+        ("chứng khoán", "cổ phiếu", "vn-index", "hnx-index", "ngân hàng", "nhnn", "lãi suất", "tín dụng", "trái phiếu", "tỷ giá", "ngoại hối", "cổ tức", "bảo hiểm nhân thọ", "bảo hiểm phi nhân thọ", "bảo hiểm"),
+    ),
+    (
+        "Kinh tế Vĩ mô, Đầu tư & Chính sách",
+        ("vĩ mô", "gdp", "cpi", "lạm phát", "đầu tư công", "giải ngân", "vốn fdi", "fdi", "đầu tư nước ngoài", "cao tốc", "sân bay long thành", "đường sắt tốc độ cao", "ngân sách", "quốc hội", "nghị quyết", "nghị định", "chính sách tài khóa", "xuất nhập khẩu", "kim ngạch"),
+    ),
+    (
+        "Bất động sản & Hạ tầng đô thị",
+        ("bất động sản", "địa ốc", "nhà ở xã hội", "chung cư", "đất đai", "đấu giá đất", "khu công nghiệp", "khu đô thị", "quy hoạch đô thị"),
+    ),
+    (
+        "Kinh tế số & Đổi mới sáng tạo",
+        ("kinh tế số", "trí tuệ nhân tạo", "bán dẫn", "vi mạch", "an ninh mạng", "chuyển đổi số", "dữ liệu số", "công nghệ cao", "ai", "fintech"),
+    ),
+    (
+        "Kinh tế & Tài chính Quốc tế",
+        ("fed", "ecb", "boj", "wall street", "phố wall", "thuế quan", "địa chính trị", "kinh tế mỹ", "kinh tế trung quốc", "châu âu", "toàn cầu", "quốc tế", "thế giới"),
+    ),
+    (
+        "Doanh nghiệp & Doanh nhân",
+        ("doanh nghiệp", "doanh nhân", "tập đoàn", "lợi nhuận", "doanh thu", "m&a", "thương vụ", "khởi nghiệp", "xuất khẩu", "nhà máy", "sản xuất", "vinfast", "vingroup", "hòa phát", "fpt"),
+    ),
+    (
+        "Thị trường Hàng hóa & Tiêu dùng",
+        ("giá vàng", "giá dầu", "giá xăng", "vàng sjc", "bán lẻ", "tiêu dùng", "thị trường hàng hóa", "ô tô", "xe máy", "xe điện", "nông sản", "cà phê", "gạo"),
+    ),
+)
+
+
+def _strip_exclusion_phrases(text_lower):
+    cleaned = text_lower
+    for phrase in CATEGORY_EXCLUSION_PHRASES:
+        cleaned = re.sub(r'(?<!\w)' + re.escape(phrase) + r'(?!\w)', ' ', cleaned)
+    return cleaned
+
+
+def _has_phrase(text_lower, phrase):
+    return re.search(r'(?<!\w)' + re.escape(phrase) + r'(?!\w)', text_lower) is not None
+
+
+def map_to_standard_category(cat_name, title=""):
+    """
+    Phân loại bài viết vào 7 nhóm trụ cột hoặc 'Khác':
+    1. Ưu tiên chuyên mục gốc của báo (CafeF / Báo Đầu Tư).
+    2. Nếu chuyên mục gốc chung chung (VD: Thời sự, Pháp luật, Xã hội, rỗng),
+       xét từ khóa nguyên cụm trên tiêu đề sau khi loại trừ cụm gây nhiễu ('mũ bảo hiểm', ...).
+    3. Không khớp từ khóa kinh tế/tài chính nào -> đưa vào nhóm 'Khác'.
+    """
+    cat_low = (cat_name or "").strip().lower()
+    title_low = _strip_exclusion_phrases((title or "").strip().lower())
+
+    # 1. Kiểm tra chuyên mục gốc trước (nếu là chuyên mục kinh tế/tài chính rõ ràng)
+    if cat_low:
+        for cat_aliases, std_cat in SOURCE_CATEGORY_MAP:
+            if any(_has_phrase(cat_low, alias) for alias in cat_aliases):
+                # Nếu chuyên mục gốc là "Thị trường" nhưng tiêu đề rõ ràng về chứng khoán/BĐS/vĩ mô, ưu tiên tiêu đề
+                if std_cat == "Thị trường Hàng hóa & Tiêu dùng":
+                    for target_cat, phrases in TITLE_PHRASE_RULES[:3]:
+                        if any(_has_phrase(title_low, p) for p in phrases):
+                            return target_cat
+                return std_cat
+
+    # 2. Xét từ khóa nguyên cụm trên tiêu đề (đã loại cụm nhiễu)
+    if title_low:
+        for std_cat, phrases in TITLE_PHRASE_RULES:
+            if any(_has_phrase(title_low, p) for p in phrases):
+                return std_cat
+
+    # 3. Không khớp lĩnh vực kinh tế - tài chính -> nhóm Khác (thay vì đổ vào Vĩ mô)
+    return "Khác"
 
 def crawl_and_combine_all(hours=24):
     """Cào dữ liệu song song từ cả CafeF và Báo Đầu Tư, chuẩn hóa và gắn nhãn nguồn"""
@@ -637,7 +715,7 @@ def build_combined_html_email(articles, cafef_count, baodautu_count, date_str, d
     """
     return html_doc
 
-def export_reports(articles, cafef_count, baodautu_count, output_dir, export_docx=False, ai_analysis=None):
+def export_reports(articles, cafef_count, baodautu_count, output_dir, export_docx=False, ai_analysis=None, crawl_meta=None):
     """Xuất báo cáo chung: JSON, Markdown và Dashboard HTML tương tác (thay thế Word)"""
     os.makedirs(output_dir, exist_ok=True)
     now = datetime.now(VN_TZ)
@@ -738,7 +816,12 @@ def export_reports(articles, cafef_count, baodautu_count, output_dir, export_doc
 
     # 3. HTML Dashboard (Định dạng chính thay thế Word)
     dashboard_path = export_combined_dashboard_html(
-        articles, cafef_count, baodautu_count, output_dir, ai_analysis=ai_analysis
+        articles,
+        cafef_count,
+        baodautu_count,
+        output_dir,
+        ai_analysis=ai_analysis,
+        crawl_meta=crawl_meta,
     )
 
     # 4. Word (.docx) tùy chọn nếu người dùng yêu cầu
@@ -928,12 +1011,18 @@ def main():
 
     articles, cafef_cnt, baodautu_cnt = crawl_and_combine_all(hours=args.hours)
     if articles:
-        today_str = datetime.now(VN_TZ).strftime('%Y-%m-%d')
+        now_vn = datetime.now(VN_TZ)
+        today_str = now_vn.strftime('%Y-%m-%d')
+        ai_categories = [c for c in STANDARDIZED_CATEGORIES.keys() if c != "Khác"]
+        ai_configured = (not args.no_ai) and bool(
+            (os.environ.get("LOCAL_AI_BASE_URL") or os.environ.get("OPENAI_API_BASE") or "").strip()
+            or (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
+        )
         ai_analysis = None
         if not args.no_ai:
             articles, ai_analysis = analyze_articles_with_gemini(
                 articles,
-                categories=list(STANDARDIZED_CATEGORIES.keys()),
+                categories=ai_categories,
                 thinking_level=args.thinking_level,
                 history_dir=args.output_dir,
                 current_date_str=today_str,
@@ -942,6 +1031,23 @@ def main():
                 cafef_cnt = sum(1 for a in articles if a.get('source') == 'CafeF')
                 baodautu_cnt = sum(1 for a in articles if a.get('source') == 'Báo Đầu Tư')
 
+        # Tính độ phủ thời gian thực tế của dữ liệu thu thập
+        valid_dates = [
+            a['pub_date'] for a in articles
+            if isinstance(a.get('pub_date'), datetime)
+        ]
+        oldest_dt = min(valid_dates) if valid_dates else None
+        coverage_hours = max(0.0, (now_vn - oldest_dt).total_seconds() / 3600.0) if oldest_dt else 0.0
+        is_incomplete_24h = (args.hours >= 24) and (oldest_dt is None or coverage_hours < 18.0)
+        crawl_meta = {
+            "hours_requested": args.hours,
+            "oldest_pub_date": oldest_dt.strftime('%H:%M %d/%m/%Y') if oldest_dt else "",
+            "coverage_hours": round(coverage_hours, 1),
+            "is_incomplete_24h": is_incomplete_24h,
+            "ai_configured": ai_configured,
+            "ai_failed": ai_configured and (ai_analysis is None),
+        }
+
         md_file, json_file, dashboard_file, docx_file = export_reports(
             articles,
             cafef_cnt,
@@ -949,6 +1055,7 @@ def main():
             args.output_dir,
             export_docx=args.export_docx,
             ai_analysis=ai_analysis,
+            crawl_meta=crawl_meta,
         )
         latest_dashboard_file = os.path.join(args.output_dir, "latest_dashboard.html")
         today_str = datetime.now(VN_TZ).strftime('%Y-%m-%d')
