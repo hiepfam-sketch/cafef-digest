@@ -451,6 +451,7 @@ def _call_local_ai_chat(
     timeout_sec=DEFAULT_TIMEOUT_SEC,
     max_tokens=DEFAULT_LOCAL_AI_MAX_TOKENS,
     enable_thinking=False,
+    temperature=0.2,
 ):
     """Gọi OpenAI-compatible POST /v1/chat/completions trên Fold 5 LiteRT-LM Server (thuần urllib)."""
     endpoint = f"{base_url.rstrip('/')}/chat/completions"
@@ -460,7 +461,7 @@ def _call_local_ai_chat(
             {"role": "system", "content": system_instruction},
             {"role": "user", "content": user_prompt},
         ],
-        "temperature": 0.2,
+        "temperature": float(temperature),
         "top_p": 0.95,
         "max_tokens": int(max_tokens),
         "stream": False,
