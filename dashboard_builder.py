@@ -86,42 +86,73 @@ _TOPIC_STOPWORDS = {
 
 def _match_topic_article_ids(topic, articles):
     """
-    Khớp chủ đề nóng với danh sách mã bài (index trong `articles`) theo cụm nguyên hoặc từ khóa đặc trưng.
-    Bảo đảm bấm chip Chủ đề nóng không bao giờ ra 0 kết quả.
+    Khớp chủ đề nóng với danh sách mã bài (index trong `articles`):
+    - Ưu tiên các bài thuộc 7 nhóm kinh tế (bỏ qua nhóm 'Khác' để tránh khớp nhầm tin đời sống/ẩm thực).
+    - Khớp nguyên cụm trước; nếu cụm dài thì ưu tiên cụm 2 từ liên tiếp (bigram như 'tái cấu trúc', 'ngân hàng')
+      thay vì tách từ đơn ngắn dễ dính lạc đề (VD: 'tái' dính 'phở tái').
     """
     if not topic or not articles:
         return []
     t_low = " ".join(str(topic).strip().lower().split())
+    t_low = re.sub(r'[.,;:!?]+$', '', t_low).strip()
     if not t_low:
         return []
 
-    exact_ids = []
-    for idx, art in enumerate(articles):
-        blob = f"{art.get('title', '')} {art.get('summary', '')}".lower()
-        if t_low in blob:
-            exact_ids.append(idx)
-    if exact_ids:
-        return exact_ids
+    def _search_pool(pool):
+        # 1. Khớp nguyên cụm
+        exact_ids = []
+        for idx, art in pool:
+            blob = f"{art.get('title', '')} {art.get('summary', '')}".lower()
+            if t_low in blob:
+                exact_ids.append(idx)
+        if exact_ids:
+            return exact_ids
 
-    # Nếu cụm dài không khớp nguyên văn, tách từ khóa có nghĩa (>= 2 ký tự, bỏ stopword)
-    tokens = [
-        tok for tok in re.findall(r'[\w-]+', t_low)
-        if len(tok) >= 2 and tok not in _TOPIC_STOPWORDS
-    ]
-    if not tokens:
-        tokens = [tok for tok in re.findall(r'[\w-]+', t_low) if len(tok) >= 2]
-    if not tokens:
-        return []
+        # 2. Tách cụm 2 từ liên tiếp (bigrams) có nghĩa
+        words = [w for w in re.findall(r'[\w-]+', t_low) if len(w) >= 2]
+        bigrams = []
+        for i in range(len(words) - 1):
+            w1, w2 = words[i], words[i + 1]
+            if w1 in _TOPIC_STOPWORDS and w2 in _TOPIC_STOPWORDS:
+                continue
+            bigrams.append(f"{w1} {w2}")
 
-    min_hits = 2 if len(tokens) >= 2 else 1
-    scored = []
-    for idx, art in enumerate(articles):
-        blob = f"{art.get('title', '')} {art.get('summary', '')}".lower()
-        hits = sum(1 for tok in tokens if re.search(r'(?<!\w)' + re.escape(tok) + r'(?!\w)', blob))
-        if hits >= min_hits:
-            scored.append((hits, idx))
-    scored.sort(key=lambda x: (-x[0], x[1]))
-    return [idx for _, idx in scored]
+        if bigrams:
+            scored = []
+            for idx, art in pool:
+                blob = f"{art.get('title', '')} {art.get('summary', '')}".lower()
+                hits = sum(
+                    1 for bg in bigrams
+                    if re.search(r'(?<!\w)' + re.escape(bg) + r'(?!\w)', blob)
+                )
+                if hits >= 1:
+                    scored.append((hits, idx))
+            if scored:
+                scored.sort(key=lambda x: (-x[0], x[1]))
+                return [idx for _, idx in scored]
+
+        # 3. Fallback từ khóa dài (>= 4 ký tự, bỏ stopword) để không dính từ đơn ngắn
+        tokens = [w for w in words if len(w) >= 4 and w not in _TOPIC_STOPWORDS]
+        if not tokens:
+            return []
+        min_hits = 2 if len(tokens) >= 2 else 1
+        scored = []
+        for idx, art in pool:
+            blob = f"{art.get('title', '')} {art.get('summary', '')}".lower()
+            hits = sum(
+                1 for tok in tokens
+                if re.search(r'(?<!\w)' + re.escape(tok) + r'(?!\w)', blob)
+            )
+            if hits >= min_hits:
+                scored.append((hits, idx))
+        scored.sort(key=lambda x: (-x[0], x[1]))
+        return [idx for _, idx in scored]
+
+    econ_pool = [(i, a) for i, a in enumerate(articles) if a.get("std_category") != "Khác"]
+    matched = _search_pool(econ_pool)
+    if matched:
+        return matched
+    return _search_pool(list(enumerate(articles)))
 
 
 def _sentiment_badge_meta(label):
@@ -323,6 +354,9 @@ def _build_ai_summary_html(ai_analysis, articles=None):
                 """
 
             cat_click = f'onclick="jumpToCategory(\'{f_cat}\')" title="Nhấn để lọc chuyên mục này"' if f_cat else ""
+            is_verified = bool(fd.get("verified_mode"))
+            fact_prefix = "<strong>📌 Dữ kiện:</strong> " if is_verified else ""
+            implication_label = "💡 Hàm ý:" if is_verified else "Xu hướng &amp; Tác động:"
             focus_cards += f"""
             <div class="ai-focus-card ai-focus-{f_key}">
                 <div class="ai-focus-head">
@@ -331,9 +365,9 @@ def _build_ai_summary_html(ai_analysis, articles=None):
                     </button>
                     {f'<span class="ai-focus-count">{f_cnt} bài</span>' if f_cnt else ''}
                 </div>
-                {f'<p class="ai-focus-overview">{f_overview}</p>' if f_overview else ''}
+                {f'<p class="ai-focus-overview">{fact_prefix}{_highlight_key_numbers(f_overview)}</p>' if f_overview else ''}
                 {metrics_html}
-                {f'<div class="ai-focus-trend"><strong>Xu hướng &amp; Tác động:</strong> {f_trend}</div>' if f_trend else ''}
+                {f'<div class="ai-focus-trend"><strong>{implication_label}</strong> {f_trend}</div>' if f_trend else ''}
                 {f'<div class="ai-focus-watch"><strong>👀 Cần theo dõi:</strong> {f_watch}</div>' if f_watch else ''}
                 {links_html}
             </div>
@@ -343,11 +377,11 @@ def _build_ai_summary_html(ai_analysis, articles=None):
         <div class="ai-block">
             <div class="ai-focus-section-head">
                 <h3 class="ai-subtitle" style="margin-bottom: 0;">🎯 Phân tích Chuyên sâu Trọng tâm: Tài chính – Ngân hàng &amp; Đầu tư (ĐTC / FDI)</h3>
-                <button type="button" class="ai-focus-mobile-toggle" id="aiFocusMobileToggle" onclick="toggleAiFocusMobile()">
+                <button type="button" class="ai-focus-mobile-toggle" id="aiFocusMobileToggle" aria-expanded="false" onclick="toggleAiFocusMobile()">
                     Xem chi tiết 3 mảng ▼
                 </button>
             </div>
-            <div class="ai-focus-grid" id="aiFocusGrid">
+            <div class="ai-focus-grid mobile-collapsed" id="aiFocusGrid">
                 {focus_cards}
             </div>
         </div>
@@ -447,7 +481,7 @@ def _build_ai_summary_html(ai_analysis, articles=None):
                         <div class="ai-badges-row">{''.join(meta_badges)}</div>
                     </div>
                 </div>
-                <button type="button" class="ai-collapse-btn" id="aiCollapseBtn" onclick="toggleAiSummary()" title="Thu gọn / Mở rộng khối AI">
+                <button type="button" class="ai-collapse-btn" id="aiCollapseBtn" aria-expanded="true" onclick="toggleAiSummary()" title="Thu gọn / Mở rộng khối AI">
                     Thu gọn ▲
                 </button>
             </div>
@@ -554,6 +588,12 @@ def generate_html_dashboard(
     if isinstance(ms, dict) and ms.get("label"):
         s_label = str(ms.get("label")).strip()
         _, s_icon = _sentiment_badge_meta(s_label)
+        pos_c = ms.get("positive_count")
+        neg_c = ms.get("negative_count")
+        if isinstance(pos_c, int) and isinstance(neg_c, int):
+            sent_footer = f"{pos_c} tích cực · {neg_c} tiêu cực"
+        else:
+            sent_footer = "Tổng hợp từ dữ liệu kinh tế 24h"
         kpi4_html = f"""
             <div class="metric-card">
                 <div class="metric-header">
@@ -561,7 +601,7 @@ def generate_html_dashboard(
                     <span class="metric-icon">{s_icon}</span>
                 </div>
                 <div class="metric-value" style="font-size: 24px; margin-top: 2px;">{html.escape(s_label)}</div>
-                <div class="metric-footer">Tổng hợp từ dữ liệu kinh tế 24h</div>
+                <div class="metric-footer">{sent_footer}</div>
             </div>
         """
     else:
@@ -2570,6 +2610,15 @@ def generate_html_dashboard(
                 width: 100%;
                 justify-content: center;
             }}
+            .back-to-top {{
+                width: 36px;
+                height: 36px;
+                right: 12px;
+                bottom: 14px;
+            }}
+            .back-to-top.show {{
+                opacity: 0.85;
+            }}
         }}
     </style>
 </head>
@@ -3064,6 +3113,7 @@ def generate_html_dashboard(
             const btn = document.getElementById('aiCollapseBtn');
             if (!body || !btn) return;
             const collapsed = body.classList.toggle('collapsed');
+            btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
             btn.textContent = collapsed ? 'Mở rộng ▼' : 'Thu gọn ▲';
         }}
 
@@ -3072,18 +3122,8 @@ def generate_html_dashboard(
             const btn = document.getElementById('aiFocusMobileToggle');
             if (!grid || !btn) return;
             const collapsed = grid.classList.toggle('mobile-collapsed');
+            btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
             btn.textContent = collapsed ? 'Xem chi tiết 3 mảng ▼' : 'Thu gọn 3 mảng ▲';
-        }}
-
-        function initMobileFocusCollapse() {{
-            if (window.innerWidth <= 768) {{
-                const grid = document.getElementById('aiFocusGrid');
-                const btn = document.getElementById('aiFocusMobileToggle');
-                if (grid && btn) {{
-                    grid.classList.add('mobile-collapsed');
-                    btn.textContent = 'Xem chi tiết 3 mảng ▼';
-                }}
-            }}
         }}
 
         function jumpToCategory(catName) {{
@@ -3205,10 +3245,9 @@ def generate_html_dashboard(
                     const opt = document.createElement('option');
                     opt.value = d.date;
                     const disp = d.display_date || d.date;
-                    const latestTag = idx === 0 ? ' (Mới nhất)' : '';
-                    const cntTag = typeof d.total_articles === 'number' ? ` — ${{d.total_articles}} bài` : '';
-                    const sentTag = d.sentiment ? ` • ${{d.sentiment}}` : '';
-                    opt.textContent = `📅 ${{disp}}${{latestTag}}${{cntTag}}${{sentTag}}`;
+                    const latestTag = idx === 0 ? ' ★' : '';
+                    const cntTag = typeof d.total_articles === 'number' ? ` (${{d.total_articles}}b)` : '';
+                    opt.textContent = `📅 ${{disp}}${{latestTag}}${{cntTag}}`;
                     selectEl.appendChild(opt);
                 }});
 
@@ -3355,6 +3394,10 @@ def update_archive_manifest(
         entry["sentiment"] = sentiment_label
     if daily_brief:
         entry["brief"] = daily_brief
+    if isinstance(ai_analysis, dict) and ai_analysis.get("key_facts"):
+        kf = [str(x).strip() for x in ai_analysis["key_facts"] if str(x).strip()][:4]
+        if kf:
+            entry["key_facts"] = kf
     days_by_date[date_str] = entry
 
     # 4. Sắp xếp mới nhất trước và dọn các ngày vượt quá retention_days

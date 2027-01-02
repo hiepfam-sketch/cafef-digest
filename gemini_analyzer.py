@@ -923,18 +923,24 @@ def _try_local_ai(
         or os.environ.get("OPENAI_MODEL")
         or DEFAULT_LOCAL_AI_MODEL
     ).strip()
-    local_mode = (os.environ.get("LOCAL_AI_MODE") or "full").strip().lower()
-    if local_mode not in ("full", "lite"):
-        local_mode = "full"
+    local_mode = (os.environ.get("LOCAL_AI_MODE") or "verified").strip().lower()
+    if local_mode not in ("verified", "full", "legacy", "lite"):
+        local_mode = "verified"
 
-    default_max_art = 25 if local_mode == "full" else 20
-    default_max_tok = 1152 if local_mode == "full" else 768
+    default_max_art = 25 if local_mode != "lite" else 20
+    default_max_tok = 1152 if local_mode != "lite" else 768
 
     try:
         max_articles = int(os.environ.get("LOCAL_AI_MAX_ARTICLES", default_max_art))
     except ValueError:
         max_articles = default_max_art
     max_articles = max(10, min(max_articles, 35))
+
+    try:
+        fact_articles = int(os.environ.get("LOCAL_AI_FACT_ARTICLES", "36"))
+    except ValueError:
+        fact_articles = 36
+    fact_articles = max(15, min(fact_articles, 60))
 
     try:
         max_tokens = int(os.environ.get("LOCAL_AI_MAX_TOKENS", default_max_tok))
@@ -957,6 +963,28 @@ def _try_local_ai(
     )
 
     try:
+        if local_mode in ("verified", "full"):
+            from verified_ai_pipeline import run_verified_local_ai_pipeline
+
+            return run_verified_local_ai_pipeline(
+                deduped_articles=deduped_articles,
+                category_list=category_list,
+                original_count=original_count,
+                local_dups_removed=local_dups_removed,
+                base_url=base_url,
+                api_key=api_key,
+                model_name=model_name,
+                timeout_sec=timeout_sec,
+                enable_thinking=enable_thinking,
+                focus_tracks=FOCUS_TRACKS,
+                call_chat_fn=_call_local_ai_chat,
+                parse_json_fn=_parse_json_lenient,
+                map_article_brief_fn=_map_article_brief,
+                history_dir=history_dir,
+                current_date_str=current_date_str,
+                max_fact_articles=fact_articles,
+            )
+
         if local_mode == "lite":
             cats_text = "; ".join(category_list)
 
