@@ -13,8 +13,8 @@ if [ -n "${GEMINI_THINKING_LEVEL:-}" ]; then
     EXTRA_ARGS="$EXTRA_ARGS --thinking-level ${GEMINI_THINKING_LEVEL}"
 fi
 
-# Ghi lich cron chay dung 07:00 gio Viet Nam (TZ=Asia/Ho_Chi_Minh)
-CRON_SCHEDULE="${CRON_SCHEDULE:-0 7 * * *}"
+# Ghi lich cron chay 06:30 gio Viet Nam (xong truoc 07:00, tranh gio cao diem dung Fold 5)
+CRON_SCHEDULE="${CRON_SCHEDULE:-30 6 * * *}"
 
 # Xuat bien moi truong cho cron job (tranh mat LOCAL_AI_* / GEMINI_API_KEY / GMAIL_* / PUBLISH_* / ARCHIVE_* trong cron)
 printenv | grep -E '^(LOCAL_AI_|OPENAI_|GEMINI_|GOOGLE_|GMAIL_|SENDER_|APP_PASSWORD|RECIPIENT_|SMTP_|PUBLISH_|ARCHIVE_|GITHUB_TOKEN|TZ=|PATH=)' > /etc/environment || true
