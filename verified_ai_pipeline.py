@@ -14,6 +14,7 @@ Verified 4-Step Local AI Pipeline (Gói C — tối ưu cho Galaxy Fold 5 4096 t
 import os
 import re
 import json
+import time
 from datetime import datetime, timezone, timedelta
 
 VN_TZ = timezone(timedelta(hours=7))
@@ -27,7 +28,7 @@ FORECAST_CUES = (
     "dự báo", "kỳ vọng", "ước tính", "ước đạt", "triển vọng", "có thể đạt",
 )
 
-# Bản đồ ánh xạ linh_vuc từ Bước 1 sang 3 mảng trọng tâm và 5 nhóm bổ trợ
+# Bản đồ ánh xạ linh_vuc từ Bước 1 sang 4 mảng trọng tâm và 4 nhóm bổ trợ
 FIELD_TO_TRACK = {
     "ngan_hang": "banking",
     "chung_khoan": "banking",
@@ -35,10 +36,11 @@ FIELD_TO_TRACK = {
     "dau_tu_cong": "public_investment",
     "ha_tang": "public_investment",
     "fdi": "fdi",
+    "bat_dong_san": "real_estate",
+    "dia_oc": "real_estate",
 }
 
 FIELD_TO_OTHER_CAT = {
-    "bat_dong_san": "Bất động sản & Hạ tầng đô thị",
     "doanh_nghiep": "Doanh nghiệp & Doanh nhân",
     "xuat_khau": "Doanh nghiệp & Doanh nhân",
     "kinh_te_so": "Kinh tế số & Đổi mới sáng tạo",
@@ -83,7 +85,7 @@ def _has_phrase(text_low, phrase):
 def select_articles_for_fact_extraction(deduped_articles, focus_tracks, max_articles=36):
     """
     Bước 0: Chọn lọc bài trọng tâm theo chuyên mục & từ khóa nguyên cụm (bỏ nhóm 'Khác').
-    Ưu tiên đều 3 mảng Ngân hàng, Đầu tư công, FDI + bổ sung đại diện các ngành kinh tế khác.
+    Ưu tiên đều 4 mảng Ngân hàng, Đầu tư công, FDI, BĐS & KCN + bổ sung đại diện các ngành kinh tế khác.
     """
     if not deduped_articles:
         return []
@@ -91,8 +93,9 @@ def select_articles_for_fact_extraction(deduped_articles, focus_tracks, max_arti
     selected = []
     seen = set()
 
-    # 1. Phân bổ cho 3 mảng trọng tâm (mỗi mảng 8-10 bài có khớp thực chất)
-    per_track_quota = max(6, min(10, max_articles // 3))
+    # 1. Phân bổ cho 4 mảng trọng tâm (mỗi mảng 7-9 bài có khớp thực chất)
+    num_tracks = max(1, len(focus_tracks))
+    per_track_quota = max(5, min(9, (max_articles - 4) // num_tracks))
     for track in focus_tracks:
         scored = []
         p_cat = track["primary_category"]
@@ -118,9 +121,8 @@ def select_articles_for_fact_extraction(deduped_articles, focus_tracks, max_arti
                 seen.add(idx)
                 selected.append(idx)
 
-    # 2. Bổ sung đại diện các ngành kinh tế bổ trợ còn lại (BĐS, Doanh nghiệp, Kinh tế số, Quốc tế, Hàng hóa)
+    # 2. Bổ sung đại diện các ngành kinh tế bổ trợ còn lại (Doanh nghiệp, Kinh tế số, Quốc tế, Hàng hóa)
     other_cats = [
-        "Bất động sản & Hạ tầng đô thị",
         "Doanh nghiệp & Doanh nhân",
         "Kinh tế số & Đổi mới sáng tạo",
         "Kinh tế & Tài chính Quốc tế",
@@ -465,6 +467,7 @@ def run_verified_local_ai_pipeline(
     history_dir=None,
     current_date_str=None,
     max_fact_articles=36,
+    cooldown_sec=0.0,
 ):
     """
     Điều phối đầy đủ quy trình 4 bước (Gói C) trên Fold 5 Local AI.
@@ -477,9 +480,10 @@ def run_verified_local_ai_pipeline(
     if not selected_indices:
         return None
 
+    cooldown_note = f", nghỉ {cooldown_sec:.1f}s/bài" if cooldown_sec > 0 else ""
     print(
         f"[*] [Gói C — Bước 1/4] Trích dữ kiện từng bài cho {len(selected_indices)}/{len(deduped_articles)} "
-        f"bài trọng tâm (temperature=0.0, model={model_name})..."
+        f"bài trọng tâm (temperature=0.0, model={model_name}{cooldown_note})..."
     )
 
     checkpoint_path = (
@@ -512,11 +516,15 @@ def run_verified_local_ai_pipeline(
 
         title_full = (art.get("title") or "").strip()
         summary_full = (art.get("summary") or "").strip()
+        # Đổi dấu ngoặc kép sang ngoặc đơn trong input để Gemma không làm vỡ JSON khi chép trích dẫn
+        title_clean = re.sub(r'[“”"]', "'", title_full)
+        summary_clean = re.sub(r'[“”"]', "'", summary_full)
         src_name = art.get("source") or ""
         prompt = (
             "Đọc MỘT bài báo dưới đây. Chỉ dùng thông tin có trong bài, không suy đoán.\n"
-            "- 'trich_dan' phải chép NGUYÊN VĂN một đoạn ngắn trong bài chứa con số đó.\n"
+            "- 'trich_dan' phải chép NGUYÊN VĂN một đoạn ngắn trong bài chứa con số đó (KHÔNG dùng dấu ngoặc kép \" bên trong chuỗi).\n"
             "- 'do_luong' ghi rõ con số đo cái gì (VD: kim ngạch xuất khẩu, vốn FDI đăng ký, tỷ lệ giải ngân).\n"
+            "- Chọn tối đa 3 số liệu quan trọng nhất trong 'so_lieu'.\n"
             "- Nếu bài dùng 'dự kiến', 'mục tiêu', 'kế hoạch' thì trang_thai là 'ke_hoach'; "
             "'dự báo', 'ước tính' là 'du_bao'; chỉ dùng 'da_dat' khi đã thực hiện.\n"
             "- Chấm muc_quan_trong (0-10): 9-10 chính sách/số liệu toàn quốc, 7-8 dự án/thương vụ lớn, 5-6 hữu ích, 0-4 PR/nhiễu.\n"
@@ -529,8 +537,8 @@ def run_verified_local_ai_pipeline(
             '  "muc_quan_trong": 7\n'
             "}\n\n"
             f"Nguồn: {src_name}\n"
-            f"Tiêu đề: {title_full}\n"
-            f"Tóm tắt: {summary_full or '(Không có tóm tắt)'}"
+            f"Tiêu đề: {title_clean}\n"
+            f"Tóm tắt: {summary_clean or '(Không có tóm tắt)'}"
         )
 
         parsed_raw = None
@@ -543,7 +551,7 @@ def run_verified_local_ai_pipeline(
                     system_instruction=extract_sys,
                     user_prompt=prompt,
                     timeout_sec=min(timeout_sec, 90),
-                    max_tokens=420,
+                    max_tokens=480,
                     temperature=0.0,
                     enable_thinking=False,
                 )
@@ -562,6 +570,9 @@ def run_verified_local_ai_pipeline(
                 verified_facts.append(v_fact)
                 checkpoint_data[art_key] = v_fact
                 _save_checkpoint(checkpoint_path, checkpoint_data)
+
+        if cooldown_sec > 0 and pos < len(selected_indices):
+            time.sleep(cooldown_sec)
 
         if pos % 10 == 0 or pos == len(selected_indices):
             print(f"    -> Tiến độ Bước 1-2: {pos}/{len(selected_indices)} bài (đạt: {len(verified_facts)}, lỗi: {failed_articles})")
@@ -583,7 +594,7 @@ def run_verified_local_ai_pipeline(
     market_sentiment = compute_market_sentiment_from_facts(verified_facts)
     print(f"[✓] [Gói C — Bước 3/4] Tâm lý thị trường (tính bằng code): {market_sentiment['label']} — {market_sentiment['reason']}")
 
-    # Gom dữ kiện đã xác thực vào 3 mảng trọng tâm & 5 ngành bổ trợ (lọc bài điểm >= 5)
+    # Gom dữ kiện đã xác thực vào 4 mảng trọng tâm & 4 ngành bổ trợ (lọc bài điểm >= 5)
     track_facts = {t["key"]: [] for t in focus_tracks}
     other_cat_facts = {}
     for f in verified_facts:
@@ -594,8 +605,10 @@ def run_verified_local_ai_pipeline(
             track_facts[t_key].append(f)
             continue
         # Fallback theo std_category nếu linh_vuc chung chung
-        if f["std_category"] == "Thị trường Chứng khoán & Tài chính - Ngân hàng":
+        if f["std_category"] == "Thị trường Chứng khoán & Tài chính - Ngân hàng" and "banking" in track_facts:
             track_facts["banking"].append(f)
+        elif f["std_category"] == "Bất động sản & Hạ tầng đô thị" and "real_estate" in track_facts:
+            track_facts["real_estate"].append(f)
         elif f["linh_vuc"] in FIELD_TO_OTHER_CAT:
             o_cat = FIELD_TO_OTHER_CAT[f["linh_vuc"]]
             other_cat_facts.setdefault(o_cat, []).append(f)

@@ -373,12 +373,18 @@ def _build_ai_summary_html(ai_analysis, articles=None):
             </div>
             """
 
+        focus_cnt = len(focus_deep_dives)
+        focus_heading = (
+            "🎯 Phân tích Chuyên sâu Trọng tâm: Ngân hàng, Đầu tư Công, FDI &amp; Bất động sản"
+            if focus_cnt >= 4
+            else "🎯 Phân tích Chuyên sâu Trọng tâm: Tài chính – Ngân hàng &amp; Đầu tư (ĐTC / FDI)"
+        )
         focus_html = f"""
         <div class="ai-block">
             <div class="ai-focus-section-head">
-                <h3 class="ai-subtitle" style="margin-bottom: 0;">🎯 Phân tích Chuyên sâu Trọng tâm: Tài chính – Ngân hàng &amp; Đầu tư (ĐTC / FDI)</h3>
-                <button type="button" class="ai-focus-mobile-toggle" id="aiFocusMobileToggle" aria-expanded="false" onclick="toggleAiFocusMobile()">
-                    Xem chi tiết 3 mảng ▼
+                <h3 class="ai-subtitle" style="margin-bottom: 0;">{focus_heading}</h3>
+                <button type="button" class="ai-focus-mobile-toggle" id="aiFocusMobileToggle" data-count="{focus_cnt}" aria-expanded="false" onclick="toggleAiFocusMobile()">
+                    Xem chi tiết {focus_cnt} mảng ▼
                 </button>
             </div>
             <div class="ai-focus-grid mobile-collapsed" id="aiFocusGrid">
@@ -2174,8 +2180,14 @@ def generate_html_dashboard(
 
         .ai-focus-grid {{
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+            grid-template-columns: repeat(2, minmax(0, 1fr));
             gap: 14px;
+        }}
+
+        @media (max-width: 900px) {{
+            .ai-focus-grid {{
+                grid-template-columns: 1fr;
+            }}
         }}
 
         .ai-focus-card {{
@@ -2193,6 +2205,7 @@ def generate_html_dashboard(
         .ai-focus-banking {{ border-top-color: #0284c7; }}
         .ai-focus-public_investment {{ border-top-color: #d97706; }}
         .ai-focus-fdi {{ border-top-color: #059669; }}
+        .ai-focus-real_estate {{ border-top-color: #7c3aed; }}
 
         .ai-focus-head {{
             display: flex;
@@ -3121,9 +3134,10 @@ def generate_html_dashboard(
             const grid = document.getElementById('aiFocusGrid');
             const btn = document.getElementById('aiFocusMobileToggle');
             if (!grid || !btn) return;
+            const cnt = btn.getAttribute('data-count') || '4';
             const collapsed = grid.classList.toggle('mobile-collapsed');
             btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
-            btn.textContent = collapsed ? 'Xem chi tiết 3 mảng ▼' : 'Thu gọn 3 mảng ▲';
+            btn.textContent = collapsed ? `Xem chi tiết ${{cnt}} mảng ▼` : `Thu gọn ${{cnt}} mảng ▲`;
         }}
 
         function jumpToCategory(catName) {{

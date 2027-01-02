@@ -535,6 +535,19 @@ FOCUS_TRACKS = (
         "focus_hint": "dòng vốn FDI đăng ký và giải ngân, dự án mới của tập đoàn nước ngoài, bất động sản khu công nghiệp, chuỗi cung ứng bán dẫn/công nghệ và môi trường thu hút đầu tư",
         "max_articles": 12,
     },
+    {
+        "key": "real_estate",
+        "title": "Bất động sản & Khu công nghiệp",
+        "icon": "🏙️",
+        "primary_category": "Bất động sản & Hạ tầng đô thị",
+        "keywords": (
+            "bất động sản", "địa ốc", "khu công nghiệp", "nhà ở xã hội", "chung cư",
+            "đất đai", "đấu giá đất", "trái phiếu bất động sản", "tín dụng bất động sản",
+            "khu đô thị", "quy hoạch đô thị", "luật đất đai", "bảng giá đất", "căn hộ",
+        ),
+        "focus_hint": "tín dụng và trái phiếu bất động sản, bất động sản khu công nghiệp đón vốn FDI, nguồn cung nhà ở xã hội/chung cư, bảng giá đất và pháp lý đất đai",
+        "max_articles": 10,
+    },
 )
 
 
@@ -944,6 +957,12 @@ def _try_local_ai(
     fact_articles = max(15, min(fact_articles, 60))
 
     try:
+        cooldown_sec = float(os.environ.get("LOCAL_AI_COOLDOWN_SEC", "1.5"))
+    except ValueError:
+        cooldown_sec = 1.5
+    cooldown_sec = max(0.0, min(cooldown_sec, 15.0))
+
+    try:
         max_tokens = int(os.environ.get("LOCAL_AI_MAX_TOKENS", default_max_tok))
     except ValueError:
         max_tokens = default_max_tok
@@ -984,6 +1003,7 @@ def _try_local_ai(
                 history_dir=history_dir,
                 current_date_str=current_date_str,
                 max_fact_articles=fact_articles,
+                cooldown_sec=cooldown_sec,
             )
 
         if local_mode == "lite":
