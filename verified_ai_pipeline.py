@@ -539,7 +539,7 @@ def run_verified_local_ai_pipeline(
                 raw_text = call_chat_fn(
                     base_url=base_url,
                     api_key=api_key,
-                    model_name=model_name,
+                    model=model_name,
                     system_instruction=extract_sys,
                     user_prompt=prompt,
                     timeout_sec=min(timeout_sec, 90),
@@ -549,9 +549,11 @@ def run_verified_local_ai_pipeline(
                 )
                 parsed_raw = parse_json_fn(raw_text)
                 break
-            except Exception:
+            except Exception as step1_err:
                 if attempt == 1:
                     failed_articles += 1
+                    if failed_articles <= 3:
+                        print(f"    [!] Lỗi trích dữ kiện bài #{pos} ({type(step1_err).__name__}: {step1_err})")
 
         if parsed_raw is not None:
             v_fact = verify_extracted_fact(parsed_raw, art, idx)
@@ -638,7 +640,7 @@ def run_verified_local_ai_pipeline(
             raw_t = call_chat_fn(
                 base_url=base_url,
                 api_key=api_key,
-                model_name=model_name,
+                model=model_name,
                 system_instruction=synth_sys,
                 user_prompt=prompt,
                 timeout_sec=min(timeout_sec, 120),
@@ -761,7 +763,7 @@ def run_verified_local_ai_pipeline(
         raw_exec = call_chat_fn(
             base_url=base_url,
             api_key=api_key,
-            model_name=model_name,
+            model=model_name,
             system_instruction=synth_sys,
             user_prompt=exec_prompt,
             timeout_sec=min(timeout_sec, 150),

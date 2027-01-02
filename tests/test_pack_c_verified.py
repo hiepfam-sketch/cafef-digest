@@ -240,6 +240,76 @@ class TestPackCVerificationAndSentiment(unittest.TestCase):
             # Checkpoint tạm phải được dọn sạch sau khi hoàn tất
             self.assertFalse(os.path.isfile(os.path.join(arch_dir, ".facts_checkpoint_2027-01-02.json")))
 
+    def test_real_call_local_ai_chat_signature_integration(self):
+        """Đảm bảo verified_ai_pipeline truyền đúng tên tham số vào hàm thật ga._call_local_ai_chat."""
+        from unittest.mock import patch
+
+        sent_payloads = []
+
+        class _FakeResp:
+            def __init__(self, body_dict):
+                self._raw = json.dumps(body_dict, ensure_ascii=False).encode("utf-8")
+
+            def read(self):
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_urlopen(req, timeout=60):
+            payload = json.loads(req.data.decode("utf-8"))
+            sent_payloads.append(payload)
+            prompt = payload["messages"][1]["content"]
+            if "Đọc MỘT bài báo" in prompt:
+                content = json.dumps({
+                    "linh_vuc": "ngan_hang",
+                    "su_kien": "Tín dụng tăng 15%.",
+                    "so_lieu": [{"gia_tri": "15%", "do_luong": "tín dụng", "trang_thai": "da_dat", "trich_dan": "tín dụng tăng 15%"}],
+                    "tac_dong": "tich_cuc",
+                    "muc_quan_trong": 8,
+                }, ensure_ascii=False)
+            elif "Viết phân tích cho mảng" in prompt:
+                content = json.dumps({"du_kien": "Tín dụng tăng 15%.", "ham_y": "Có thể hỗ trợ tăng trưởng.", "can_theo_doi": "Lãi suất."}, ensure_ascii=False)
+            else:
+                content = json.dumps({"executive_summary": "Tín dụng tăng 15%.", "opportunities": ["Tín dụng tốt"], "risks": [], "hot_topics": ["tín dụng"]}, ensure_ascii=False)
+            return _FakeResp({"choices": [{"message": {"content": content}}]})
+
+        articles = [{
+            "source": "CafeF",
+            "title": "Tín dụng ngân hàng tăng 15%",
+            "summary": "Toàn hệ thống ghi nhận tín dụng tăng 15%.",
+            "std_category": "Thị trường Chứng khoán & Tài chính - Ngân hàng",
+            "url": "https://cafef.vn/sig-test.chn",
+            "pub_date": datetime(2027, 1, 2, 6, 0, tzinfo=VN_TZ),
+        }]
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            res = vp.run_verified_local_ai_pipeline(
+                deduped_articles=articles,
+                category_list=list(db.STANDARDIZED_CATEGORIES.keys()),
+                original_count=1,
+                local_dups_removed=0,
+                base_url="http://mock:8088/v1",
+                api_key="fold5-local",
+                model_name="gemma-4-E4B-it.litertlm",
+                timeout_sec=60,
+                enable_thinking=False,
+                focus_tracks=ga.FOCUS_TRACKS,
+                call_chat_fn=ga._call_local_ai_chat,
+                parse_json_fn=ga._parse_json_lenient,
+                map_article_brief_fn=ga._map_article_brief,
+                history_dir=None,
+                current_date_str="2027-01-02",
+                max_fact_articles=5,
+            )
+        self.assertIsNotNone(res)
+        self.assertEqual(sent_payloads[0]["model"], "gemma-4-E4B-it.litertlm")
+        self.assertEqual(sent_payloads[0]["temperature"], 0.0)
+        self.assertEqual(sent_payloads[-1]["temperature"], 0.25)
+
 
 class TestLiveAuditUiFixes(unittest.TestCase):
     def test_bigram_topic_matching_never_matches_pho_tai(self):
