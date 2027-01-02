@@ -1,5 +1,5 @@
 {
-  "updated_at": "2027-01-02T17:57:28.293292+07:00",
+  "updated_at": "2027-01-02T18:35:59.623062+07:00",
   "latest_date": "2027-01-02",
   "retention_days": 365,
   "days": [
@@ -7,10 +7,17 @@
       "date": "2027-01-02",
       "display_date": "02/01/2027",
       "file": "archive/2027-01-02.html",
-      "total_articles": 180,
-      "cafef_count": 148,
+      "total_articles": 181,
+      "cafef_count": 149,
       "baodautu_count": 32,
-      "generated_at": "2027-01-02T17:57:28.293292+07:00"
+      "generated_at": "2027-01-02T18:35:59.623062+07:00",
+      "sentiment": "Tích cực",
+      "brief": "Các chỉ số tài chính ngành ngân hàng cho thấy sự tăng trưởng tích cực với tổng lợi nhuận sau thuế chưa phân phối của 28 ngân hàng trên sàn chứng khoán đạt gần 542.000 tỷ đồng tính đến cuối quý III/2026. Về đầu tư công, Chính phủ đang đẩy...",
+      "key_facts": [
+        "Tài chính – Ngân hàng & Chứng khoán: tổng lợi nhuận sau thuế chưa phân phối của 28 ngân hàng trên sàn chứng khoán: 542.000 tỷ đồng (dự báo)",
+        "Đầu tư Công & Hạ tầng: Tổng mức đầu tư sơ bộ: 176.472 tỷ đồng (kế hoạch)",
+        "Đầu tư Nước ngoài (FDI): dự án mới: 310 (kế hoạch)"
+      ]
     },
     {
       "date": "2027-01-01",
