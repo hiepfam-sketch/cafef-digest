@@ -1,5 +1,5 @@
 {
-  "updated_at": "2027-01-02T07:05:53.101437+07:00",
+  "updated_at": "2027-01-02T17:27:22.076329+07:00",
   "latest_date": "2027-01-02",
   "retention_days": 365,
   "days": [
@@ -7,12 +7,12 @@
       "date": "2027-01-02",
       "display_date": "02/01/2027",
       "file": "archive/2027-01-02.html",
-      "total_articles": 222,
-      "cafef_count": 179,
-      "baodautu_count": 43,
-      "generated_at": "2027-01-02T07:05:53.101437+07:00",
+      "total_articles": 188,
+      "cafef_count": 156,
+      "baodautu_count": 32,
+      "generated_at": "2027-01-02T17:27:22.076329+07:00",
       "sentiment": "Tích cực",
-      "brief": "Thị trường tài chính Việt Nam đang được hỗ trợ bởi các cơ chế bơm vốn đột phá từ Ngân hàng Nhà nước, giúp củng cố sự ổn định trong bối cảnh điều chỉnh sau năm trước. Đầu tư công và hạ tầng ghi nhận sự tăng tốc mạnh mẽ, với nhiều dự án tr..."
+      "brief": "Thị trường tài chính Việt Nam đang trong giai đoạn tái cấu trúc mạnh mẽ với sự phân hóa rõ rệt giữa các định chế tài chính lớn và các ngân hàng thương mại cổ phần. Đầu tư công và hạ tầng được đẩy mạnh với nhiều dự án trọng điểm được đề x..."
     },
     {
       "date": "2027-01-01",
