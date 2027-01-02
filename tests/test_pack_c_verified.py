@@ -370,10 +370,11 @@ class TestLiveAuditUiFixes(unittest.TestCase):
         )
         self.assertIn('class="ai-focus-grid mobile-collapsed" id="aiFocusGrid"', html_out)
         self.assertIn('id="aiCollapseBtn" aria-expanded="true"', html_out)
-        self.assertIn('id="aiFocusMobileToggle" aria-expanded="false"', html_out)
+        self.assertIn('id="aiFocusMobileToggle" data-count="1" aria-expanded="false"', html_out)
         self.assertIn("📌 Dữ kiện:", html_out)
         self.assertIn("💡 Hàm ý:", html_out)
         self.assertIn("5 tích cực · 2 tiêu cực", html_out)
+        self.assertEqual([t["key"] for t in ga.FOCUS_TRACKS], ["banking", "public_investment", "fdi", "real_estate"])
 
         scripts = re.findall(r'<script>(.*?)</script>', html_out, re.S)
         with tempfile.TemporaryDirectory() as tmp:
